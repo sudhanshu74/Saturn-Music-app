@@ -1,200 +1,120 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const crypto = require('crypto');
-const rateLimit = require('express-rate-limit'); 
+const crypto = require('node:crypto');
+const rateLimit = require('express-rate-limit');
 const User = require('../models/User');
-const emailService = require('../services/emailService'); 
+const emailService = require('../services/emailService');
+const { verifyToken } = require('../middleware/authMiddleware');
 const router = express.Router();
+const sessions = require('../services/sessions');
 
 const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, 
-  max: 10, 
-  message: { message: "Too many attempts. Please try again in 15 minutes." },
-  standardHeaders: true,
-  legacyHeaders: false,
+  windowMs: 15 * 60 * 1000, max: 10, skipSuccessfulRequests: true,
+  message: { message: 'Too many attempts. Please try again in 15 minutes.' },
+  standardHeaders: true, legacyHeaders: false,
 });
+const sendLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 10,
+  message: { message: 'Too many requests. Please try again in 15 minutes.' },
+});
+const passwordError = 'Use at least 8 characters, including an uppercase letter, a number and a special character.';
+const validPassword = value => typeof value === 'string' && /^(?=.*[A-Z])(?=.*\d)(?=.*[^\w\s]|.*_).{8,}$/.test(value);
+const roles = ['user', 'artist'];
 
-router.post('/signup', authLimiter, async (req, res) => {
+router.post('/signup', sendLimiter, async (req, res) => {
+  const { username, email, password, role = 'user' } = req.body;
+  if (!roles.includes(role)) return res.status(400).json({ message: 'Choose Listener or Artist.' });
+  if (typeof username !== 'string' || !username.trim() || username.trim().length > 64 ||
+      typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ message: 'Enter a name and a valid email address.' });
+  }
+  if (!validPassword(password)) return res.status(400).json({ message: passwordError });
+  if (await User.exists({ email })) return res.status(400).json({ message: 'Email already in use.' });
+
+  const token = jwt.sign({
+    purpose: 'signup', username: username.trim(), email, role, password: await bcrypt.hash(password, 10),
+  }, process.env.JWT_SECRET, { expiresIn: '15m' });
+  const path = '/api/auth/verify/' + token;
+  if (req.app.locals.demo) {
+    return res.status(201).json({ message: 'Local demo · Use the link below to verify your new account.', verifyPath: path });
+  }
   try {
-    const { username, email, password } = req.body;
-    const passwordRegex = /^(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]).{8,}$/;
-    if (!passwordRegex.test(password)) {
-      return res.status(400).json({ message: "Password must be at least 8 characters long and contain at least one uppercase letter, one number, and one special character." });
-    }
-
-    const existingUser = await User.findOne({ email });
-    if (existingUser) return res.status(400).json({ message: "Email already in use." });
-
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
-
-    const signupToken = jwt.sign(
-      { username, email, password: hashedPassword },
-      process.env.JWT_SECRET,
-      { expiresIn: '15m' } 
-    );
-
-    const verificationLink = `${process.env.BACKEND_URL}/api/auth/verify/${signupToken}`;
-
-    try {
-      await emailService.sendEmail(
-        email, 
-        "Welcome to Saturn - Verify Your Email",
-        `<h2>Welcome to Saturn, ${username}!</h2><p>Please click the link below to verify your email address and activate your account:</p><a href="${verificationLink}" style="padding: 10px 20px; background-color: #31c93b; color: black; text-decoration: none; border-radius: 5px;">Verify My Account</a><p>This link will expire in 15 minutes.</p>`
-      );
-
-      res.status(201).json({ message: "Verification email sent! Please check your inbox to complete signup." });
-    } catch (emailError) {
-      return res.status(500).json({ message: "Could not send verification email. Please try again later." });
-    }
-
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    await emailService.sendEmail(email, 'Welcome to Saturn • Verify your email',
+      `<h2>Welcome to Saturn!</h2><p>Activate your ${role === 'artist' ? 'artist' : 'listener'} account within 15 minutes.</p><a href="${process.env.BACKEND_URL}${path}">Verify my account</a>`);
+    res.status(201).json({ message: 'Check your email to verify your account before logging in.' });
+  } catch {
+    res.status(502).json({ message: 'Could not send verification email. Please try again later.' });
   }
 });
 
 router.get('/verify/:token', async (req, res) => {
   try {
-    const decoded = jwt.verify(req.params.token, process.env.JWT_SECRET);
-    const { username, email, password } = decoded;
-
-    const existingUser = await User.findOne({ email });
-    if (existingUser) {
-      return res.redirect(`${process.env.FRONTEND_URL}/auth`);
+    const { purpose, username, email, password, role = 'user' } = jwt.verify(req.params.token, process.env.JWT_SECRET);
+    if ((purpose && purpose !== 'signup') || !roles.includes(role) || !username || !password || !email) throw new Error();
+    if (!await User.exists({ email })) {
+      await User.create({ username, email, password, role, isVerified: true });
     }
-
-    const newUser = new User({
-      username,
-      email,
-      password,
-      isVerified: true
-    });
-    await newUser.save();
-
-    res.redirect(`${process.env.FRONTEND_URL}/auth`);
-  } catch (err) {
-    console.error("Verification error:", err);
-    res.status(400).send("Invalid or expired verification link. Please sign up again.");
+    res.redirect((req.app.locals.demo ? '' : process.env.FRONTEND_URL) + '/auth?verified=1');
+  } catch {
+    res.status(400).send('Invalid or expired verification link. Please sign up again.');
   }
 });
 
 router.post('/login', authLimiter, async (req, res) => {
-  try {
-    const { email, password } = req.body;
-    const user = await User.findOne({ email });
-    if (!user) return res.status(404).json({ message: "User not found." });
-    if (!user.isVerified) return res.status(403).json({ message: "Please verify email." });
-
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) return res.status(400).json({ message: "Invalid credentials." });
-
-    const accessToken = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, { expiresIn: '15m' });
-    const refreshToken = jwt.sign({ id: user._id }, process.env.REFRESH_TOKEN_SECRET, { expiresIn: '7d' });
-
-    user.refreshTokens.push(refreshToken);
-    
-    if (user.refreshTokens.length > 5) {
-      user.refreshTokens.shift(); 
-    }
-    
-    await user.save();
-
-    res.cookie('jwt_refresh', refreshToken, {
-      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'none', maxAge: 7 * 24 * 60 * 60 * 1000 
-    });
-
-    res.status(200).json({ message: "Logged in successfully", accessToken, user: { id: user._id, username: user.username, email: user.email, role: user.role } });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  const { email, password } = req.body;
+  const user = typeof email === 'string' && await User.findOne({ email });
+  if (!user || typeof password !== 'string' || !await bcrypt.compare(password, user.password)) {
+    return res.status(400).json({ message: 'Incorrect email or password.' });
   }
+  if (!user.isVerified) return res.status(403).json({ message: 'Verify your email to log in.' });
+  return sessions.login(req, res, user);
 });
 
-router.post('/refresh', async (req, res) => {
-  const refreshToken = req.cookies.jwt_refresh; 
-  if (!refreshToken) return res.status(401).json({ message: "No refresh token provided" });
-
-  try {
-    const user = await User.findOne({ refreshTokens: refreshToken });
-    if (!user) return res.status(403).json({ message: "Invalid refresh token" });
-
-    jwt.verify(refreshToken, process.env.REFRESH_TOKEN_SECRET, (err, decoded) => {
-      if (err) return res.status(403).json({ message: "Refresh token expired." });
-      const newAccessToken = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, { expiresIn: '15m' });
-      res.status(200).json({ accessToken: newAccessToken });
-    });
-  } catch (error) {
-    res.status(500).json({ message: "Server error during refresh" });
-  }
+router.post('/become-artist', verifyToken, async (req, res) => {
+  const artist = await User.findOneAndUpdate(
+    { _id: req.user.id, isVerified: true, role: 'user' },
+    { $set: { role: 'artist' } }, { returnDocument: 'after' }
+  );
+  if (!artist) return res.status(403).json({ message: 'Only verified listeners can enable artist access.' });
+  sessions.sendAccess(res, artist, req.user);
 });
 
-router.post('/logout', async (req, res) => {
-  const refreshToken = req.cookies.jwt_refresh;
+router.post('/refresh', sessions.refresh);
+router.post('/logout', sessions.logout);
+
+router.post('/forgot-password', sendLimiter, async (req, res) => {
+  const { email } = req.body;
+  const message = 'If the account exists, check your email for a six-digit code.';
+  const user = typeof email === 'string' && await User.findOne({ email });
+  if (!user) return res.json({ message });
+  const otp = String(crypto.randomInt(100000, 1000000));
+  user.resetPasswordOtp = otp;
+  user.resetPasswordExpires = Date.now() + 10 * 60 * 1000;
+  await user.save();
+  if (req.app.locals.demo) return res.json({ message: 'Local demo · Your reset code is ' + otp });
   try {
-    if (refreshToken) {
-      await User.findOneAndUpdate(
-        { refreshTokens: refreshToken }, 
-        { $pull: { refreshTokens: refreshToken } }
-      );
-    }
-    res.clearCookie('jwt_refresh');
-    res.status(200).json({ message: "Logged out successfully" });
-  } catch (error) {
-    res.status(500).json({ message: "Logout failed" });
-  }
-});
-
-router.post('/forgot-password', authLimiter, async (req, res) => {
-  try {
-    const { email } = req.body;
-    const user = await User.findOne({ email });
-    if (!user) return res.status(404).json({ message: "If this email exists, an OTP has been sent." }); 
-
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    user.resetPasswordOtp = otp;
-    user.resetPasswordExpires = Date.now() + 10 * 60 * 1000;
-    await user.save();
-
-    try {
-      await emailService.sendEmail(
-        email, 
-        "Saturn - Password Reset OTP",
-        `<h2>Password Reset Request</h2><p>Your One-Time Password (OTP) is: <strong style="font-size: 24px; color: #31c93b; letter-spacing: 2px;">${otp}</strong></p><p>This OTP is valid for 10 minutes.</p>`
-      );
-      res.status(200).json({ message: "OTP sent to your email." });
-    } catch (emailError) {
-       return res.status(500).json({ error: "Failed to send OTP email. Please try again later." });
-    }
-  } catch (err) {
-    res.status(500).json({ error: "Failed to process request." });
+    await emailService.sendEmail(email, 'Saturn • Password reset',
+      `<h2>Password reset</h2><p>Your code is <strong>${otp}</strong>. It expires in 10 minutes.</p>`);
+    res.json({ message });
+  } catch {
+    res.status(502).json({ message: 'Could not send the code. Please try again.' });
   }
 });
 
 router.post('/reset-password', authLimiter, async (req, res) => {
-  try {
-    const { email, otp, newPassword } = req.body;
-    const user = await User.findOne({ email, resetPasswordOtp: otp, resetPasswordExpires: { $gt: Date.now() } });
-
-    if (!user) return res.status(400).json({ message: "Invalid or expired OTP." });
-
-    const passwordRegex = /^(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]).{8,}$/;
-    if (!passwordRegex.test(newPassword)) {
-      return res.status(400).json({ message: "Password must be at least 8 characters long, 1 uppercase, 1 number, and 1 special character." });
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    user.password = await bcrypt.hash(newPassword, salt);
-    user.resetPasswordOtp = undefined;
-    user.resetPasswordExpires = undefined;
-    
-    user.refreshTokens = []; 
-    
-    await user.save();
-
-    res.status(200).json({ message: "Password reset successfully! You can now log in." });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to reset password." });
+  const { email, otp, newPassword } = req.body;
+  if (!validPassword(newPassword)) return res.status(400).json({ message: passwordError });
+  if (typeof email !== 'string' || typeof otp !== 'string' || !/^\d{6}$/.test(otp)) {
+    return res.status(400).json({ message: 'Enter the six-digit code.' });
   }
+  const result = await User.updateOne(
+    { email, resetPasswordOtp: otp, resetPasswordExpires: { $gt: Date.now() } },
+    { $set: { password: await bcrypt.hash(newPassword, 10), refreshTokens: [], legacyAccessRevoked: true },
+      $unset: { resetPasswordOtp: '', resetPasswordExpires: '' } }
+  );
+  if (!result.matchedCount) return res.status(400).json({ message: 'Invalid or expired code.' });
+  res.json({ message: 'Password reset. You can log in now.' });
 });
 
 module.exports = router;
