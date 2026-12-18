@@ -1,17 +1,19 @@
-const jwt = require('jsonwebtoken');
+const sessions = require('../services/sessions');
 
-const verifyToken = (req, res, next) => {
-  const token = req.header('Authorization');
-  if (!token) return res.status(401).json({ message: "Access Denied. No token provided." });
+async function verifyToken(req, res, next) {
+  const data = sessions.read(req.get('Authorization')?.replace(/^Bearer /, ''));
+  // Check the current device and role before accepting any protected operation.
+  const account = await sessions.activeUser(data);
+  if (!account) return res.status(401).json({ message: 'Please log in again.' });
+  req.user = { ...data, role: account.role };
+  req.account = account;
+  next();
+}
 
-  try {
-    const verified = jwt.verify(token.replace("Bearer ", ""), process.env.JWT_SECRET);
-    req.user = verified; // This attaches the user ID and role to the request
-    next();
-  } catch (err) {
-    // THIS LINE CHANGED: It is now 401 instead of 400!
-    res.status(401).json({ message: "Invalid Token." });
-  }
-};
+function requireArtist(req, res, next) {
+  if (req.account.role !== 'artist') return res.status(403).json({ message: 'A verified artist account is required.' });
+  req.artist = req.account;
+  next();
+}
 
-module.exports = { verifyToken };
+module.exports = { verifyToken, requireArtist };

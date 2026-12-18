@@ -1,23 +1,12 @@
 const mongoose = require('mongoose');
 
 const playlistSchema = new mongoose.Schema({
-  name: { 
-    type: String, 
-    required: true 
-  },
-  user: { 
-    type: mongoose.Schema.Types.ObjectId, 
-    ref: 'User', 
-    required: true, // This guarantees no anonymous playlists can exist
-    index: true // <-- NEW: This makes searching for a user's playlists lightning fast
-  },
-  songs: { 
-    type: Array, 
-    default: [] 
-  }
+  name: { type: String, required: true },
+  user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  songs: { type: Array, default: [] },
+  isLikes: { type: Boolean, default: false },
 }, { timestamps: true });
 
-// Alternatively, you can also define it at the schema level like this (both do the exact same thing):
-// playlistSchema.index({ user: 1 });
-
+// Legacy playlists may already be named "Liked Songs". Keep those collections separate.
+playlistSchema.index({ user: 1, isLikes: 1 }, { unique: true, partialFilterExpression: { isLikes: true } });
 module.exports = mongoose.model('Playlist', playlistSchema);
