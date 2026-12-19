@@ -1,126 +1,125 @@
-import React, { createContext, useState, useRef, useEffect, useContext } from 'react';
-import { fetchWithAuth } from '../utils/api'; 
-import { AuthContext } from './AuthContext'; // <-- IMPORTED AUTH CONTEXT
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { api, mediaUrl } from '../utils/api';
+import { storedTracks } from '../utils/music';
+import { AuthContext } from './AuthContext';
 
 export const AudioContext = createContext();
+export const useAudio = () => useContext(AudioContext);
 
-export const AudioProvider = ({ children }) => {
-  const { token } = useContext(AuthContext); // <-- GRAB THE TOKEN
-
-  const audioRef = useRef(new Audio());
-
-  const [currentSong, setCurrentSong] = useState(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [isShuffle, setIsShuffle] = useState(false);
+export function AudioProvider({ children }) {
+  const { user } = useContext(AuthContext);
+  const [audio] = useState(() => {
+    const el = new Audio();
+    el.volume = .72;
+    el.preload = 'none';
+    return el;
+  });
+  const [song, setSong] = useState(null);
+  const [queueSource, setQueueSource] = useState(null);
   const [queue, setQueue] = useState([]);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [activePlaylistId, setActivePlaylistId] = useState(null); 
-  const [library, setLibrary] = useState([]);
-  const [playlists, setPlaylists] = useState([]);
+  const [playing, setPlaying] = useState(false);
+  const [buffering, setBuffering] = useState(false);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState(false);
+  const [error, setError] = useState('');
+  const [recent, setRecent] = useState([]);
+  const [mixRevision, setMixRevision] = useState(0);
+  const current = useRef(null);
+  const logged = useRef(false);
+  const key = 'saturn_recent_' + (user?.id || 'guest');
 
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [showAuthModal, setShowAuthModal] = useState(false);
+  const clear = useCallback(() => {
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    current.current = null;
+    logged.current = false;
+    setSong(null);
+    setQueue([]);
+    setQueueSource(null);
+    setPlaying(false);
+    setBuffering(false);
+    setError('');
+  }, [audio]);
 
-  //  THE FRESH SLATE TRIGGER 
-  //  watches the token. When it suddenly exists (successful login) and it kills the guest audio and clears the player UI.
   useEffect(() => {
-    if (token && currentSong) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-      setIsPlaying(false);
-      setCurrentSong(null);
-      setQueue([]);
-    }
-  }, [token]);
- 
+    clear();
+    try { setRecent(storedTracks(JSON.parse(localStorage.getItem(key)) || [])); }
+    catch { setRecent([]); }
+    return () => audio.pause();
+  }, [audio, key, clear]);
+
+  const load = useCallback((track, list) => {
+    current.current = track;
+    logged.current = false;
+    setSong(track);
+    setQueue(list?.length ? list : [track]);
+    audio.src = mediaUrl(track.audioUrl);
+  }, [audio]);
+  const prime = useCallback(list => {
+    if (!current.current && list.length) load(list[0], list);
+  }, [load]);
+
+  function fail() {
+    if (!current.current) return;
+    setPlaying(false);
+    setBuffering(false);
+    setError('This track could not play. Try another song.');
+  }
+  function resume() {
+    if (!current.current) return;
+    setError('');
+    audio.play().catch(err => { if (err.name !== 'AbortError') fail(); });
+  }
+  function play(track, list, source = null) {
+    if (!track) return;
+    setQueueSource(source);
+    load(track, list);
+    resume();
+  }
+  function toggle() { if (audio.paused) resume(); else audio.pause(); }
+  function choose(track, list) { setQueueSource(null); if (song?._id === track._id) { setQueue(list); toggle(); } else play(track, list); }
+  function skip(direction = 1) {
+    if (!queue.length) return;
+    const i = queue.findIndex(s => s._id === song?._id);
+    const jump = shuffle && direction > 0 && queue.length > 1 ? 1 + Math.floor(Math.random() * (queue.length - 1)) : direction;
+    play(queue[(i + jump + queue.length) % queue.length], queue, queueSource);
+  }
+  function remember(next) {
+    setRecent(next);
+    try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* Private browsing may disable storage. */ }
+  }
+  function forget(id) {
+    if (song?._id === id) clear();
+    else setQueue(q => q.filter(s => s._id !== id));
+    remember(recent.filter(s => s._id !== id));
+  }
+
   useEffect(() => {
-    const fetchRealMusic = async () => {
-      try {
-        const res = await fetch(`${import.meta.env.VITE_API_URL}/api/songs/search?q=${searchQuery}`);
-        if (res.ok) {
-          const data = await res.json();
-          setLibrary(data);
-        }
-      } catch (err) {
-        console.error("Failed to load internet music:", err);
-      }
+    const started = () => {
+      const track = current.current;
+      if (!track) return;
+      setBuffering(false);
+      setPlaying(true);
+      // Resuming after a seek or buffering should not generate extra history entries.
+      if (logged.current) return;
+      logged.current = true;
+      remember([track, ...recent.filter(s => s._id !== track._id)].slice(0, 40));
+      if (user) api('/songs/log-play', { method: 'POST', body: { artist: track.artist } })
+        .then(() => setMixRevision(n => n + 1)).catch(() => {});
     };
-
-    const timeoutId = setTimeout(() => {
-      fetchRealMusic();
-    }, 500);
-
-    return () => clearTimeout(timeoutId);
-  }, [searchQuery]); 
-
-  const playSong = (song, currentQueue = library) => {
-    setQueue(currentQueue);
-    setCurrentSong(song);
-    audioRef.current.src = song.audioUrl;
-    audioRef.current.play();
-    setIsPlaying(true);
-
-    if (song && song.artist && localStorage.getItem('saturn_token')) {
-      fetchWithAuth(`${import.meta.env.VITE_API_URL}/api/songs/log-play`, {
-        method: 'POST',
-        body: JSON.stringify({ artist: song.artist })
-      }).catch(err => console.error("Silently failed to log play")); 
-    }
-  };
-
-  const togglePlay = () => {
-    if (isPlaying) {
-      audioRef.current.pause();
-    } else {
-      audioRef.current.play();
-    }
-    setIsPlaying(!isPlaying);
-  };
-
-  const playNext = () => {
-    if (queue.length === 0) return;
-    let currentIndex = queue.findIndex(s => s._id === currentSong?._id);
-    let nextIndex;
-
-    if (isShuffle) {
-      nextIndex = Math.floor(Math.random() * queue.length);
-      if (queue.length > 1 && nextIndex === currentIndex) {
-        nextIndex = (nextIndex + 1) % queue.length;
-      }
-    } else {
-      nextIndex = currentIndex + 1 < queue.length ? currentIndex + 1 : 0;
-    }
-
-    playSong(queue[nextIndex], queue);
-  };
-
-  const playPrevious = () => {
-    if (queue.length === 0) return; 
-    let currentIndex = queue.findIndex(s => s._id === currentSong?._id);
-    let prevIndex = currentIndex - 1 >= 0 ? currentIndex - 1 : queue.length - 1;
-    playSong(queue[prevIndex], queue);
-  };
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    const handleEnded = () => playNext();
-    audio.addEventListener('ended', handleEnded);
-    return () => {
-      audio.removeEventListener('ended', handleEnded);
+    const handlers = {
+      playing: started, error: fail, waiting: () => setBuffering(true),
+      pause: () => { setPlaying(false); setBuffering(false); },
+      canplay: () => setBuffering(false),
+      ended: () => repeat ? resume() : skip(),
     };
-  }, [currentSong, queue, isShuffle]);
+    for (const [name, fn] of Object.entries(handlers)) audio.addEventListener(name, fn);
+    return () => { for (const [name, fn] of Object.entries(handlers)) audio.removeEventListener(name, fn); };
+  }, [audio, song, queue, shuffle, repeat, key, recent, queueSource]);
 
-  return (
-    <AudioContext.Provider value={{
-      audioRef, currentSong, isPlaying, isShuffle, queue,
-      library, playlists, setPlaylists,
-      playSong, togglePlay, playNext, playPrevious, setIsShuffle,
-      searchQuery, setSearchQuery,
-      activePlaylistId, setActivePlaylistId,
-      isMobileMenuOpen, setIsMobileMenuOpen,
-      showAuthModal, setShowAuthModal
-    }}>
-      {children}
-    </AudioContext.Provider>
-  );
-};
+  return <AudioContext.Provider value={{
+    audio, song, queue, queueSource, playing, buffering, shuffle, setShuffle, repeat, setRepeat,
+    play, toggle, choose, skip, recent, forget, error, setError, prime, mixRevision,
+  }}>{children}</AudioContext.Provider>;
+}

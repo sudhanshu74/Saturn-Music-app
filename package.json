@@ -1,0 +1,10 @@
+{
+  "name": "saturn-music",
+  "private": true,
+  "scripts": {
+    "setup": "npm ci --prefix backend && npm ci --prefix frontend",
+    "build": "npm run build --prefix frontend",
+    "demo": "npm run build && node backend/demo.js",
+    "test": "npm test --prefix backend"
+  }
+}
