@@ -1,135 +1,126 @@
-import React, { useContext } from 'react';
-import { AudioContext } from '../context/AudioContext';
-import { ShuffleIcon, PrevIcon, PlayIcon, PauseIcon, NextIcon, VolumeIcon } from './Icons';
+import { useEffect, useState } from 'react';
+import { NavLink } from 'react-router-dom';
+import {
+  Shuffle, SkipBack, SkipForward, Volume2, VolumeX, Volume1, Maximize2,
+  ListMusic, Repeat1, Repeat, LoaderCircle,
+} from 'lucide-react';
+import { useAudio } from '../context/AudioContext';
+import { Artwork, PlayIcon, Like, Dialog, Equalizer } from './Common';
+import { clock } from '../utils/music';
 
-const Player = () => {
-  const { 
-    currentSong, isPlaying, isShuffle, 
-    togglePlay, playNext, playPrevious, setIsShuffle, audioRef 
-  } = useContext(AudioContext);
+function Slider({ label, max, value, onChange }) {
+  return <input aria-label={label} className="slider" type="range" min="0" max={max || 1} step=".01"
+    value={value} onChange={e => onChange(+e.target.value)}
+    style={{ '--pos': Math.min(100, (value / (max || 1)) * 100) + '%' }} />;
+}
 
-  const [currentTime, setCurrentTime] = React.useState(0);
-  const [duration, setDuration] = React.useState(0);
-  const [isBuffering, setIsBuffering] = React.useState(false);
-
-  React.useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    const updateTime = () => setCurrentTime(audio.currentTime);
-    const updateDuration = () => setDuration(audio.duration);
-    const handleWaiting = () => setIsBuffering(true);
-    const handleCanPlay = () => setIsBuffering(false);
-
-    audio.addEventListener('timeupdate', updateTime);
-    audio.addEventListener('loadedmetadata', updateDuration);
-    audio.addEventListener('waiting', handleWaiting);
-    audio.addEventListener('canplay', handleCanPlay);
-
-    setCurrentTime(audio.currentTime);
-    setDuration(audio.duration || 0);
-
-    return () => {
-      audio.removeEventListener('timeupdate', updateTime);
-      audio.removeEventListener('loadedmetadata', updateDuration);
-      audio.removeEventListener('waiting', handleWaiting);
-      audio.removeEventListener('canplay', handleCanPlay);
+function Timeline() {
+  const { audio, song } = useAudio();
+  const [time, setTime] = useState(audio.currentTime);
+  const [duration, setDuration] = useState(song.duration);
+  useEffect(() => {
+    const update = () => {
+      setTime(audio.currentTime);
+      setDuration(Number.isFinite(audio.duration) ? audio.duration : song.duration);
     };
-  }, [audioRef, currentSong]);
+    update();
+    audio.addEventListener('timeupdate', update);
+    audio.addEventListener('durationchange', update);
+    return () => {
+      audio.removeEventListener('timeupdate', update);
+      audio.removeEventListener('durationchange', update);
+    };
+  }, [audio, song]);
 
-  const formatTime = (seconds) => {
-    if (isNaN(seconds)) return "00:00";
-    const min = Math.floor(seconds / 60);
-    const sec = Math.floor(seconds % 60);
-    return `${min.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
-  };
+  return <div className="timeline">
+    <span>{clock(time)}</span>
+    <Slider label="Seek" max={duration} value={time} onChange={n => { audio.currentTime = n; setTime(n); }} />
+    <span>{clock(duration)}</span>
+  </div>;
+}
 
-  const handleSeek = (e) => {
-    const percent = e.target.value;
-    audioRef.current.currentTime = (percent / 100) * duration;
-  };
+function Controls() {
+  const { playing, buffering, toggle, skip, shuffle, setShuffle, repeat, setRepeat } = useAudio();
+  return <div className="transport">
+    <button aria-label="Shuffle" aria-pressed={shuffle} className="icon mode" onClick={() => setShuffle(!shuffle)}><Shuffle size={18} /></button>
+    <button aria-label="Previous track" className="icon" onClick={() => skip(-1)}><SkipBack fill="currentColor" /></button>
+    <button aria-label={playing ? 'Pause' : 'Play'} className="master-play" onClick={toggle}>
+      {buffering ? <LoaderCircle className="spin" /> : <PlayIcon playing={playing} size={19} />}
+    </button>
+    <button aria-label="Next track" className="icon" onClick={() => skip()}><SkipForward fill="currentColor" /></button>
+    <button aria-label="Repeat track" aria-pressed={repeat} className="icon mode" onClick={() => setRepeat(!repeat)}>
+      {repeat ? <Repeat1 size={18} /> : <Repeat size={18} />}
+    </button>
+  </div>;
+}
 
-  // FIXED: Replaced h-[8vh] with h-[65px] md:h-[75px] and added shrink-0
-  if (!currentSong) return (
-    <footer className="flex justify-center items-center h-[65px] md:h-[75px] w-full bg-footer-gradient font-boogaloo text-white text-base md:text-xl text-center px-4 shrink-0">
-      Select a song from your library to start listening...
-    </footer>
-  );
+function Volume() {
+  const { audio } = useAudio();
+  const [level, setLevel] = useState(audio.volume);
+  const [muted, setMuted] = useState(audio.muted);
+  function mute() {
+    if (level === 0) change(.72);
+    else {
+      audio.muted = !muted;
+      setMuted(!muted);
+    }
+  }
+  function change(n) {
+    audio.muted = false;
+    setMuted(false);
+    audio.volume = n;
+    setLevel(n);
+  }
+  const quiet = muted || level === 0;
+  const Icon = quiet ? VolumeX : level < .5 ? Volume1 : Volume2;
+  return <div className="volume">
+    <button aria-label={quiet ? 'Unmute' : 'Mute'} className="icon" onClick={mute}><Icon /></button>
+    <Slider label="Volume" max={1} value={muted ? 0 : level} onChange={change} />
+  </div>;
+}
 
-  // FIXED: Replaced h-[9vh] with h-[65px] md:h-[75px] and added shrink-0
-  return (
-    <footer className="relative flex justify-center items-center h-[65px] md:h-[75px] w-full bg-footer-gradient font-boogaloo select-none shrink-0">
-      
-      <input
-        type="range"
-        min="0"
-        max="100"
-        value={(currentTime / duration) * 100 || 0}
-        onChange={handleSeek}
-        className="absolute top-0 left-0 w-full h-[4px] cursor-pointer appearance-none bg-white/30 hover:bg-[#31c93b] transition-colors z-10"
-      />
-
-      <div className="flex justify-between items-center w-full px-4 md:px-5 gap-4">
-        
-        <div className="flex items-center gap-2 md:gap-3 flex-1 min-w-0">
-          <img 
-            src={currentSong.coverUrl} 
-            onError={(e) => e.target.src = '/saturnlogo.svg'} 
-            className="w-10 h-10 md:w-12 md:h-12 rounded object-cover shadow-lg shrink-0" 
-            alt="cover"
-          />
-          <div className="overflow-hidden leading-tight">
-             <p className="text-sm md:text-[1.1rem] font-luckiest truncate text-white">{currentSong.title}</p>
-             <p className="text-xs md:text-[0.9rem] text-white/80 truncate">{currentSong.artist}</p>
+export default function Player() {
+  const { song, playing, toggle } = useAudio();
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    const onKeyDown = e => {
+      if (e.code === 'Space' && e.target === document.body && !e.repeat) {
+        e.preventDefault();
+        toggle();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggle]);
+  if (!song) return <footer className="player empty-player">Choose a track to start listening</footer>;
+  return <>
+    <footer className="player">
+      <div className="track-meta">
+        <button className="song-info" onClick={() => setExpanded(true)} title="Now playing">
+          <Artwork song={song} />
+          <div className="track-copy">
+            <strong>{song.title}</strong>
+            <small>{song.preview && 'Preview · '}{song.artist}</small>
           </div>
-        </div>
-
-        <div className="flex justify-center items-center gap-3 md:gap-8 shrink-0">
-          <button 
-            onClick={() => setIsShuffle(!isShuffle)} 
-            className={`flex items-center justify-center transition-all duration-300 ${isShuffle ? 'text-[#31c93b]' : 'text-white/40 hover:text-white'}`}
-          >
-            <ShuffleIcon className="w-5 h-5 md:w-6 md:h-6" />
-          </button>
-          
-          <button onClick={playPrevious} className="opacity-70 hover:opacity-100 hover:-translate-x-1 transition-all flex items-center justify-center">
-            <PrevIcon className="w-6 h-6 md:w-7 md:h-7 text-white" />
-          </button>
-          
-          <button 
-            onClick={togglePlay} 
-            className="opacity-90 hover:opacity-100 hover:scale-110 transition-all duration-300 flex items-center justify-center shrink-0"
-          >
-            {isBuffering ? (
-              <div className="w-10 h-10 md:w-12 md:h-12 border-4 border-[#31c93b] border-t-transparent rounded-full animate-spin"></div>
-            ) : isPlaying ? (
-              <PauseIcon className="w-10 h-10 md:w-12 md:h-12 text-white" />
-            ) : (
-              <PlayIcon className="w-10 h-10 md:w-12 md:h-12 text-white" />
-            )}
-          </button>
-          
-          <button onClick={playNext} className="opacity-70 hover:opacity-100 hover:translate-x-1 transition-all flex items-center justify-center">
-            <NextIcon className="w-6 h-6 md:w-7 md:h-7 text-white" />
-          </button>
-        </div>
-
-        <div className="hidden md:flex items-center justify-end gap-4 flex-1 text-[1.1rem] text-white min-w-0">
-          <span className="w-24 text-right whitespace-nowrap">{formatTime(currentTime)} / {formatTime(duration)}</span>
-          <div className="flex items-center gap-2 ml-2 shrink-0">
-            <VolumeIcon className="w-5 h-5 text-white opacity-70" />
-            <input 
-              type="range" 
-              min="0" max="100" defaultValue="100"
-              className="w-16 lg:w-20 cursor-pointer"
-              onChange={(e) => audioRef.current.volume = e.target.value / 100} 
-            />
-          </div>
-        </div>
-
+        </button>
+        <Like song={song} />
+      </div>
+      <div className="player-center"><Controls /><Timeline /></div>
+      <div className="player-tools">
+        <NavLink aria-label="Play queue" title="Play queue" to="/queue" className="icon"><ListMusic /></NavLink>
+        <Volume />
+        <button aria-label="Expand player" className="icon" onClick={() => setExpanded(true)}><Maximize2 size={18} /></button>
       </div>
     </footer>
-  );
-};
-
-export default Player;
+    {expanded && <Dialog title="Now playing" className="expanded" close={() => setExpanded(false)}>
+      <div className="eyebrow">{playing && <Equalizer />}Now playing</div>
+      <Artwork song={song} className={playing ? 'breathing' : ''} />
+      <div className="big-meta">
+        <div className="track-copy"><h2>{song.title}</h2><small>{song.artist}</small></div>
+        <Like song={song} />
+      </div>
+      <Timeline /><Controls />
+      <NavLink className="text-link" to="/queue" onClick={() => setExpanded(false)}><ListMusic />Play queue</NavLink>
+    </Dialog>}
+  </>;
+}
