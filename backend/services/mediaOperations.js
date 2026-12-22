@@ -4,6 +4,7 @@ const ArtistMedia = require('../models/ArtistMedia');
 const Song = require('../models/Song');
 const Playlist = require('../models/Playlist');
 const media = require('./media');
+const capacity = require('./mediaCapacity');
 const { checksum } = require('./providerRequest');
 const { publicFields } = require('./catalog');
 
@@ -34,13 +35,15 @@ async function removeCloud(owner, op, field, adapter) {
   if (adapter.identify(op._id, expected)[key] !== expected[key]) return false;
   const found = await adapter.lookup(expected);
   // A missing upload without an acknowledgement can still arrive later.
-  if (!found) return !!expected[immutable];
+  if (!found) return !!expected[immutable] && expected.deletionAttempted === true;
   const referenced = await Song.exists({ $or: [
     { [field + '.' + key]: found[key] }, { [field + '.' + immutable]: found[immutable] },
   ] });
   if (referenced) return false;
   // Persist the immutable ID before deletion, even after an upload timeout.
-  if (!expected[immutable]) await record(owner, op, field, found, 'cleanup');
+  if (!expected.deletionAttempted) {
+    await record(owner, op, field, { ...found, deletionAttempted: true }, 'cleanup');
+  }
   await adapter.remove(found);
   return true;
 }
@@ -48,7 +51,7 @@ async function removeCloud(owner, op, field, adapter) {
 async function cleanup(owner, operation, providers) {
   const match = { _id: operation._id, state: 'cleanup' };
   try {
-    if ((operation.audioStorage || operation.coverStorage) && await Song.exists({ _id: operation._id })) return;
+    if (await Song.exists({ _id: operation._id })) return;
     let complete = true;
     for (const kind of ['audio', 'cover']) {
       const field = kind + 'Storage';
@@ -59,7 +62,11 @@ async function cleanup(owner, operation, providers) {
     }
     const retained = operation.preserveGridFS ||
       ((operation.audioFile || operation.coverFile) && !await media.removeUpload(operation));
-    if (!complete) return;
+    if (!complete) {
+      await ArtistMedia.updateOne({ _id: owner, operations: { $elemMatch: match } },
+        { $currentDate: { 'operations.$.lastAttempt': true } });
+      return;
+    }
     await ArtistMedia.updateOne({ _id: owner, operations: { $elemMatch: match } },
       retained ? { $set: { 'operations.$.state': 'retained' } } : { $pull: { operations: match } });
   } catch {
@@ -77,17 +84,26 @@ async function cancel(owner, operation, providers) {
   return result.matchedCount > 0;
 }
 
-async function reserve(owner, withCover, providers = {}, fingerprint) {
+async function reserve(owner, withCover, providers = {}, fingerprint, sizes = {}) {
+  const budget = await capacity.prepare(providers);
   // Initialize outside the transaction to avoid competing first-time upserts.
   const journal = await ArtistMedia.findOneAndUpdate({ _id: owner }, { $setOnInsert: { operations: [] } },
     { upsert: true, returnDocument: 'after' }).lean();
+  // Retry at most one pending cleanup per admission. Never evict unresolved work.
+  const retry = journal.operations.filter(item => item.state === 'cleanup')
+    .sort((a, b) => (a.lastAttempt || 0) - (b.lastAttempt || 0))[0];
+  if (retry) await cleanup(owner, retry, providers);
   for (const op of journal.operations) {
     if (op.state === 'reserved' && op.expiresAt <= new Date()) await cancel(owner, op, providers);
-    if (op.state === 'cleanup') await cleanup(owner, op, providers);
   }
+  const audioBytes = sizes.audio ?? media.AUDIO_LIMIT - 1;
+  const coverBytes = withCover ? sizes.cover ?? media.COVER_MAX : 0;
   const op = {
     _id: new mongoose.Types.ObjectId(), state: 'reserved', expiresAt: new Date(Date.now() + LEASE_MS),
     fingerprint,
+    reservedAudio: providers.audio ? audioBytes : 0,
+    reservedCover: providers.cover ? coverBytes : 0,
+    reservedGrid: (providers.audio ? 0 : audioBytes) + (providers.cover ? 0 : coverBytes),
     audioFile: providers.audio ? undefined : new mongoose.Types.ObjectId(),
     coverFile: withCover && !providers.cover ? new mongoose.Types.ObjectId() : undefined,
   };
@@ -108,6 +124,7 @@ async function reserve(owner, withCover, providers = {}, fingerprint) {
       const pending = current.operations.filter(item => item.state === 'reserved').length;
       const retained = await Song.countDocuments({ owner }).session(session);
       if (retained + pending > MAX_SONGS) throw full;
+      await capacity.admit(session, budget);
     });
   } catch (error) {
     if (error === full) return null;
@@ -145,8 +162,7 @@ async function storeCloud(owner, op, field, adapter, prepared) {
   await record(owner, op, field, asset);
 }
 
-// The release route passes no adapters. Phase 2.2 exercises this path only via
-// explicit injection in isolated tests. Environment values cannot enable it.
+// Runtime selects both guarded cloud adapters or neither. Tests may inject isolated adapters.
 async function upload(owner, track, audio, image, providers = {}) {
   const cloudAudio = providers.audio && await providers.audio.prepare(audio);
   const cloudCover = image && providers.cover && await providers.cover.prepare(image);
@@ -156,7 +172,8 @@ async function upload(owner, track, audio, image, providers = {}) {
     const coverHash = cloudCover?.meta.checksum ?? (image && checksum(image));
     fingerprint = checksum(JSON.stringify([track.title, track.album, track.genre, audioHash, coverHash]));
   }
-  const op = await reserve(owner, !!image, providers, fingerprint);
+  const sizes = { audio: cloudAudio?.meta.bytes ?? (await fs.stat(audio.path)).size, cover: image?.length ?? 0 };
+  const op = await reserve(owner, !!image, providers, fingerprint, sizes);
   if (!op) return null;
   if (Object.hasOwn(op, 'replay')) {
     if (op.replay) return op.replay;

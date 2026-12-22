@@ -8,6 +8,8 @@ const { promisify } = require('node:util');
 const { requireArtist, verifyToken } = require('../middleware/authMiddleware');
 const Song = require('../models/Song');
 const operations = require('../services/mediaOperations');
+const runtime = require('../services/mediaRuntime');
+const { CapacityError } = require('../services/mediaCapacity');
 const { releases, publicFields, latest } = require('../services/catalog');
 const { AUDIO_LIMIT, COVER_MAX, inspectAudio, prepareCover, sendMedia } = require('../services/media');
 
@@ -61,12 +63,16 @@ router.post('/', artistOnly, uploadLimit, async (req, res) => {
       }
     }
 
+    const providers = runtime.uploads();
     const song = await operations.upload(req.artist._id, {
       title: title.trim(), album: album.trim() || 'Single', genre: genre.trim(),
       artist: req.artist.username, duration: metadata.duration,
-    }, { path: audio.path, mime: metadata.mime }, image);
+    }, { path: audio.path, mime: metadata.mime }, image, providers);
     if (!song) return res.status(409).json({ message: 'You can keep up to 3 songs, including uploads in progress.' });
     res.status(201).json(song);
+  } catch (error) {
+    if (error instanceof CapacityError) return res.status(503).json({ message: error.message });
+    throw error;
   } finally {
     const files = Object.values(req.files || {}).flat();
     await Promise.allSettled(files.map(file => fs.unlink(file.path)));
@@ -77,14 +83,18 @@ router.get('/:id/:kind', async (req, res) => {
   const { kind, id } = req.params;
   if (!['audio', 'cover'].includes(kind) || !mongoose.isObjectIdOrHexString(id)) return res.sendStatus(404);
   const field = kind + 'File';
-  const song = await Song.findById(id).select(field);
+  const song = await Song.findById(id).select(field + ' ' + kind + 'Storage').lean();
+  if (runtime.redirect(res, song, kind)) return;
   await sendMedia(req, res, song?.[field]);
 });
 
 router.delete('/:id', artistOnly, async (req, res) => {
   const { id } = req.params;
   if (!mongoose.isObjectIdOrHexString(id)) return res.sendStatus(404);
-  if (!await operations.unpublish(req.artist._id, id)) {
+  // Removing public access must still work if cloud configuration is unavailable.
+  let providers;
+  try { providers = runtime.uploads(); } catch { providers = {}; }
+  if (!await operations.unpublish(req.artist._id, id, providers)) {
     return res.status(404).json({ message: 'Release not found.' });
   }
   res.sendStatus(204);

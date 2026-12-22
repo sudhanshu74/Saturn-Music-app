@@ -43,6 +43,19 @@ after(async () => {
   await db?.stop();
 });
 
+// Use the same admission gate as the real route, with synthetic empty accounts.
+const verify = require('../services/mediaCapacity').verifier({
+  cloudName: config.cloudName, endpoint,
+  checkpoint: JSON.stringify({ endpoint, plan: 'Forever Free', verifiedAt: new Date().toISOString(),
+    storageBytes: 0, storageLimitBytes: 3e9, bandwidthBytes: 0, bandwidthLimitBytes: 20e9 }),
+  usage: async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    const empty = { usage: 0, credits_usage: 0 };
+    return { plan: 'Free', date_requested: day + 'T00:00:00Z', last_updated: day,
+      credits: { usage: 0, limit: 25, used_percent: 0 }, storage: empty, bandwidth: empty, transformations: empty };
+  },
+});
+
 function mocks() {
   const sounds = new Map(), covers = new Map();
   const calls = { audio: [], cover: [], removed: [] };
@@ -94,7 +107,7 @@ function mocks() {
       },
     },
   };
-  const providers = { audio: cloudinary(config, cloud), cover: imagekit({ privateKey: randomUUID(), urlEndpoint: endpoint }, kit) };
+  const providers = { verify, audio: cloudinary(config, cloud), cover: imagekit({ privateKey: randomUUID(), urlEndpoint: endpoint }, kit) };
   const owner = id();
   const send = (adapters = providers, song = track) => operations.upload(owner, song, audio, cover, adapters);
   const journal = async () => (await ArtistMedia.findById(owner).lean())?.operations ?? [];
@@ -290,7 +303,7 @@ test('ambiguous commit and a stale cleanup record cannot delete committed media'
 test('mixed storage keeps GridFS seeking or artwork, handles cloud deletion and leaves no public record', async () => {
   for (const kind of ['cover', 'audio']) {
     const { send, owner, providers, sounds, covers, journal } = mocks();
-    const selected = { [kind]: providers[kind] };
+    const selected = { verify, [kind]: providers[kind] };
     const result = await send(selected);
     if (kind === 'cover') {
       const part = await request(app).get(result.audioUrl).set('Range', 'bytes=5-25').expect(206);

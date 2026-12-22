@@ -17,6 +17,15 @@ async function prepare(audio) {
     format: formats[info.mime], bytes: size, duration: info.duration } };
 }
 
+// Only the untransformed original, optionally with Cloudinary's numeric version.
+function deliveryUrl(cloudName, publicId, format, url) {
+  const base = 'https://res.cloudinary.com/' + cloudName + '/video/upload/';
+  if (typeof url !== 'string' || !url.startsWith(base)) return null;
+  const version = url.slice(base.length).match(/^v[1-9]\d{0,15}\//);
+  const canonical = base + (version ? version[0] : '') + publicId + '.' + format;
+  return url === canonical ? canonical : null;
+}
+
 function cloudinary({ cloudName, apiKey, apiSecret }, sdk = require('cloudinary').v2) {
   if (!cloudName || !apiKey || !apiSecret) throw new Error('Missing Cloudinary configuration');
   const options = { cloud_name: cloudName, api_key: apiKey, api_secret: apiSecret,
@@ -32,11 +41,8 @@ function cloudinary({ cloudName, apiKey, apiSecret }, sdk = require('cloudinary'
       (!expected.assetId || result.asset_id === expected.assetId) && result.bytes === expected.bytes &&
       (result.format === expected.format || (expected.format === 'm4a' && result.format === 'mp4')) &&
       Number.isFinite(result.duration) && result.duration > 0 &&
-      Math.abs(result.duration - expected.duration) <= 1 && URL.canParse(result.secure_url));
-    const url = new URL(result.secure_url);
-    validate(url.origin === 'https://res.cloudinary.com' && !url.username && !url.password && !url.search && !url.hash &&
-      url.pathname.startsWith('/' + cloudName + '/video/upload/') &&
-      url.pathname.endsWith('/' + expected.publicId + '.' + result.format));
+      Math.abs(result.duration - expected.duration) <= 1 &&
+      deliveryUrl(cloudName, expected.publicId, result.format, result.secure_url));
     return { ...expected, assetId: result.asset_id, secureUrl: result.secure_url, format: result.format };
   }
 
@@ -61,7 +67,12 @@ function cloudinary({ cloudName, apiKey, apiSecret }, sdk = require('cloudinary'
     validate(status === 'deleted' || status === 'not_found');
   }
 
-  return { prepare, identify, upload, lookup, remove };
+  function usage() {
+    return request(() => sdk.api.usage({ ...options }));
+  }
+
+  return { prepare, identify, upload, lookup, remove, usage };
 }
 
 module.exports = cloudinary;
+module.exports.deliveryUrl = deliveryUrl;
