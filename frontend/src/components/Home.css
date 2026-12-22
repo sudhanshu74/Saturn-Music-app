@@ -110,8 +110,20 @@
 .saturn-home .home-empty { font-size: 14px; padding-block: 5px; color: var(--soft); }
 .saturn-home .home-cards {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: calc((100% - 6 * var(--tile-gap)) / 7);
   gap: var(--tile-gap);
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+
+.saturn-home .home-cards::-webkit-scrollbar {
+  display: none;
+}
+
+.saturn-home .song-card {
+  scroll-snap-align: start;
 }
 .saturn-home .art { border-radius: 9px; margin: 0; }
 .saturn-home .card-main { border-radius: 9px; }
