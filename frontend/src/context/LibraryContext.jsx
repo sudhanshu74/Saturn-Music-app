@@ -95,7 +95,7 @@ export function LibraryProvider({ children }) {
       setDailyError('');
       api('/songs/daily-mix', {
         signal: ctrl.signal,
-        onPartial: () => setDailyError('Some iTunes recommendations are unavailable.'),
+        onPartial: () => setDailyError('Some recommendations are unavailable.'),
       }).then(setDaily).catch(err => { if (!ctrl.signal.aborted) setDailyError(err.message); });
     }, 280);
     return () => { clearTimeout(timer); ctrl.abort(); };

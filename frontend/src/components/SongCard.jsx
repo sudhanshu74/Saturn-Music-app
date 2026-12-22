@@ -11,7 +11,7 @@ export default function SongCard({ song, songs, index, playlist, remove, row = f
   const label = (playingHere ? 'Pause ' : 'Play ') + song.title;
   const metadata = <div className="track-copy">
     <strong title={song.title}>{song.title}</strong>
-    <small title={song.artist}>{song.preview && <span className="preview-tag">Preview</span>}{song.artist}</small>
+    <small title={song.artist}>{song.artist}</small>
   </div>;
   const more = <button aria-label={'Options for ' + song.title} className="icon more" onClick={() => options(song, playlist)}><Ellipsis /></button>;
   if (row) return <div className={'track-row' + (playingHere ? ' current' : '')}>
@@ -20,7 +20,7 @@ export default function SongCard({ song, songs, index, playlist, remove, row = f
       <Artwork song={song} />{metadata}
     </button>
     <span className="row-genre truncate">{song.genre || song.album}</span>
-    <span className="row-time">{song.duration ? clock(song.duration) : 'Preview'}</span>
+    <span className="row-time">{song.duration ? clock(song.duration) : '–'}</span>
     <Like song={song} />{more}
     {remove && <button className="icon" aria-label={'Remove ' + song.title} onClick={() => remove(song)}><Trash2 size={18} /></button>}
   </div>;

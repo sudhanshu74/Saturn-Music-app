@@ -100,7 +100,7 @@ export default function Player() {
           <Artwork song={song} />
           <div className="track-copy">
             <strong>{song.title}</strong>
-            <small>{song.preview && 'Preview · '}{song.artist}</small>
+            <small>{song.artist}</small>
           </div>
         </button>
         <Like song={song} />

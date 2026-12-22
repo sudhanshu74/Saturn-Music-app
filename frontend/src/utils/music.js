@@ -19,7 +19,7 @@ export function catalogGroups(chart, releases, daily) {
     const artists = [...new Set(songs.map(track => track.artist))];
     const summary = artists.length + (artists.length === 1 ? ' artist' : ' artists');
     const artistNames = artists.slice(0, 3).join(', ');
-    const description = id === 'chart' ? summary + ' · iTunes previews' :
+    const description = id === 'chart' ? summary :
       count(songs.length) + ' · ' + (artistNames.length > 40 ? summary : artistNames + (artists.length > 3 ? ' and more' : ''));
     mixes.push({ id, name, songs, description, cover: songs[0] });
   }

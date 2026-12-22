@@ -38,7 +38,7 @@ export default function Dialogs() {
       <button onClick={() => toggleLike(song)}><Heart />{isLiked(song) ? 'Remove from Liked Songs' : 'Like song'}</button>
       <button onClick={() => guarded(() => setModal({ type: 'add', song }))}><ListPlus />Add to playlist</button>
       <button onClick={() => { close(); navigate('/search?q=' + encodeURIComponent(song.artist)); }}><Music2 />More from this artist</button>
-      {song.trackUrl?.startsWith('https://music.apple.com/') && <a href={song.trackUrl} target="_blank" rel="noreferrer"><ExternalLink />Open in Apple Music</a>}
+      {song.trackUrl?.startsWith('https://music.apple.com/') && <a href={song.trackUrl} target="_blank" rel="noreferrer"><ExternalLink />Open track link</a>}
       {playlist && <button disabled={busy} className="danger-text" onClick={() => perform(() => changePlaylist(playlist, song, true))}><Trash2 />Remove from playlist</button>}
     </div>}
     {type === 'add' && <div className="action-list">

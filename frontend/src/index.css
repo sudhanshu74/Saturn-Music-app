@@ -181,7 +181,6 @@ kbd { font-family: inherit; font-size: 11px; color: #adabb7; line-height: 20px; 
 .song-card .more { position: absolute; bottom: 18px; right: -6px; width: 29px; height: 29px; color: #aaa7b6; }
 .song-card .more:hover { color: white; }
 .current strong { color: var(--accent); }
-.preview-tag { font-size: 10px; border: 1px solid #ffffff2e; border-radius: 4px; margin-right: 4px; padding: 0 3px; }
 .genres { grid-template-columns: repeat(5,minmax(0,1fr)); gap: var(--gap); }
 .genres a,.mixes a { position: relative; border-radius: 13px; overflow: hidden; min-height: 104px; aspect-ratio: 1.82; isolation: isolate; width: 100%; }
 .genres a::after,.mixes a::after { content: ''; position: absolute; inset: 0; background: linear-gradient(130deg,#fff1,transparent 50%,#0003); z-index: -1; }
@@ -508,7 +507,6 @@ dialog::backdrop { background: #030306b0; backdrop-filter: blur(8px); }
 .genres img { height: auto; aspect-ratio: 1; }
 .genres strong { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-right: 10px; }
 .catalog-note { display: flex; align-items: center; gap: 12px; margin: 15px 0; font-size: 14px; }
-.track-copy .preview-tag { flex-shrink: 0; }
 @media (max-width: 650px) {
   .hero-content { max-width: 92%; }
   .hero p { max-width: 70vw; }
