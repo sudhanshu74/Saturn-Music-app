@@ -1,8 +1,26 @@
 # Saturn Music | Targeted upgrade
 
-Branch `feature/saturn-backend-v2` started clean at `072d845`. Local Phase 1 frontend checkpoint `e132c48`. **Stop here for design approval.** Phase 2 and deployment have separate approval gates.
+Branch `feature/saturn-backend-v2` started clean at `072d845`. Local Phase 1 frontend checkpoint `e132c48`. The following Home changes supersede the original Phase 1 carousel and dimensions.
 
-## Phase 1 | Local frontend prototype
+## Home refinements after `a5aee44`
+
+- [x] Replaced only the Home carousel with the static welcome banner from `hero-target.webp`. Explore opens the existing page. The waveform button calls the original chart play/toggle action with the existing first-mix fallback. It is disabled when no mix is available. No autoplay.
+- [x] Daily Mix, Trending Now and Artist Originals keep their order and interactions. All three use the same square artwork, gaps and radius, with eight cards at 1280 px.
+- [x] Reused Manrope at weights 800, 300 and 700. Added local Playfair Display Bold for “Taste” and bundled its [SIL Open Font License](frontend/public/fonts/playfair-display-LICENSE.txt). No package or global font changes.
+
+Changed only `frontend/src/components/MainContent.jsx`, `frontend/src/components/Home.css`, the font and license in `frontend/public/fonts/`, and this log.
+
+### Local verification
+
+- Vite production build passed in staging mode with local API override. Chrome used mocked APIs, artwork and audio. No live services or physical devices were used.
+- Checked 20 widths from 320 to 1920 px. All 24 fixture covers remained square and aligned. Verified the four sections, font weights, Explore navigation, chart queue, pause/resume, skip, artist fallback and empty state. Banner screenshots stayed identical during playback, track changes and a touch swipe.
+- Signed-in Daily Mix ordering, search, Explore, genres, Trending, likes, playlist add/remove, touch menus and continued playback across navigation passed.
+- Initial screenshot comparisons varied slightly. After letting the pages settle, full screenshots and element bounds matched the `a5aee44` build on desktop and mobile across Explore, Trending, search, Liked Songs, playlist detail, Recently Played, genre, playlists and releases.
+- [Desktop](.saturn-demo/home-check/welcome-full.png) · [Reference viewport](.saturn-demo/home-check/welcome-desktop.png) · [Mobile](.saturn-demo/home-check/welcome-mobile.png). Local screenshots are ignored by Git.
+
+**Stopped after these three changes.** Phase 2 requires explicit approval.
+
+## Phase 1 | Original local frontend prototype
 
 - [x] Checked the original baseline, all four reference images, existing catalog routes, player, Song, User, Playlist and GridFS relationships. Checked local staging configuration markers without connecting to services.
 - [x] Home has exactly four sections in order. Featured Mix opens with the available chart, followed by Daily Mix, Trending Now and Artist Originals. Other collections and pages remain accessible on their existing routes.

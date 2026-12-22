@@ -1,83 +1,111 @@
-/* Only the Home route owns the compact carousel and artwork rails. */
+@font-face {
+  font-family: 'Playfair Display';
+  src: url('/fonts/playfair-display-latin-700-normal.woff2') format('woff2');
+  font-weight: 700;
+  font-display: swap;
+}
+
 .saturn-home {
+  container-type: inline-size;
   --tile-gap: clamp(10px, 1.25vw, 22px);
   margin: 4px calc(clamp(16px, 1.7vw, 32px) - var(--pad)) 0;
 }
 @media (min-width: 1100px) {
   .saturn-home { margin: max(4px, 93px - var(--top)) calc(2vw - var(--pad)) 0 calc(1.2vw - var(--pad)); }
 }
-.saturn-home .hero {
-  height: clamp(108px, 8.5vw, 160px);
-  border-radius: 13px;
+.saturn-home .welcome-banner {
+  display: grid;
+  grid-template: repeat(2, 1fr) / 100%;
   align-items: center;
+  padding: 1cqw 3.8cqw 1.4cqw;
+  border-radius: 13px;
+  background: linear-gradient(110deg, #2a2544, #1c192d 55%, #201d34);
+  font-family: var(--heading);
 }
-.saturn-home .hero-bg img {
-  width: 100%;
-  object-position: 50% 72%;
+.saturn-home .welcome-banner h1 {
+  grid-area: 1 / 1 / 3;
+  display: grid;
+  grid-template-rows: repeat(2, 1fr);
+  align-items: center;
+  font-size: 9.4cqw;
+  font-weight: 800;
+  line-height: .87;
+  letter-spacing: -.035em;
+  word-spacing: .075em;
+  white-space: nowrap;
 }
-.saturn-home .hero-bg .cover { object-position: center; }
-@media (min-width: 960px) {
-  .saturn-home .hero-bg:has(img:not(.cover))::before {
-    content: '';
-    position: absolute;
-    z-index: 1;
-    width: 21%;
-    aspect-ratio: 1;
-    top: 47%;
-    left: 70%;
-    transform: translate(-50%, -50%);
-    border: 1px solid #e2bdff80;
-    box-shadow: inset -2px 0 10px #b78eff66, 2px 0 11px #cdabff66;
-    border-radius: 50%;
-    background: radial-gradient(circle at right center, #fff 1%, #dda2ff66 3%, transparent 10%);
-  }
+.saturn-home .welcome-banner h1 span:last-child {
+  justify-self: end;
+  font-weight: 300;
+  letter-spacing: -.04em;
+  word-spacing: normal;
 }
-.saturn-home .hero-bg::after {
-  background: linear-gradient(90deg, #09071cdc, #10092e24 56%, #1f153012);
+.saturn-home .welcome-banner strong {
+  font-family: 'Playfair Display', Georgia, serif;
+  font-weight: 700;
 }
-.saturn-home .hero-content {
-  padding: 0 0 0 clamp(16px, 1.65vw, 34px);
-  max-width: calc(100% - 160px);
+.saturn-home .welcome-banner p {
+  grid-area: 2 / 1;
+  justify-self: start;
+  align-self: end;
+  margin-bottom: .5cqw;
+  font-size: clamp(12px, 1.6cqw, 22px);
+  line-height: 1.3;
+  color: #dbd9ea;
 }
-.saturn-home .hero h1 {
-  font-size: clamp(30px, 2.5vw, 48px);
-  margin: 0 0 clamp(12px, 1.2vw, 24px);
-  line-height: 1.12;
-  text-shadow: 0 1px 8px #110b27a1;
+.saturn-home .welcome-actions {
+  grid-area: 1 / 1;
+  justify-self: end;
+  display: flex;
+  gap: max(3px, .3cqw);
 }
-.saturn-home .mix-link, .saturn-home .mix-play, .saturn-home .hero-controls .glass {
-  display: inline-flex;
+.saturn-home .welcome-actions :is(a,button) {
+  display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  background: #211b36c9;
-  border: 1px solid #e8dcff25;
-  color: #fcf9ff;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 650;
-  backdrop-filter: blur(10px);
+  border: 1px solid #f2f0ff;
+  border-radius: 100px;
+  height: max(40px, 5.7cqw);
+  width: max(76px, 15.2cqw);
+  font-size: max(11px, 1.6cqw);
+  text-transform: uppercase;
 }
-.saturn-home .mix-link {
-  position: absolute;
-  top: 14px;
-  right: 17px;
-  padding: 5px 9px;
-  border-radius: 20px;
-  background: #1b0f24a1;
+.saturn-home .welcome-actions button {
+  width: max(86px, 17.4cqw);
+  padding: max(3px, .48cqw);
+  gap: 11%;
+  justify-content: flex-end;
 }
-.saturn-home .mix-play { min-height: 29px; padding: 0 10px; }
-.saturn-home .mix-play svg, .saturn-home .mix-link svg { color: #c4a7ff; }
-.saturn-home .hero-controls { right: 17px; bottom: 12px; gap: 6px; }
-.saturn-home .hero-controls .glass { width: 28px; height: 28px; }
-.saturn-home .hero-controls .glass svg { width: 15px; }
-.saturn-home .hero :is(.mix-link,.mix-play,.glass):hover { background: #544071; }
-.saturn-home .indicators { gap: 0; margin-right: 4px; }
-.saturn-home .indicators button { justify-content: center; width: 16px; }
-.saturn-home .indicators button[aria-current="true"]::before { width: 7px; height: 7px; background: #debfff; }
+.saturn-home .welcome-actions button > svg { width: 49%; }
+.saturn-home .welcome-actions span {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #fcfbff;
+  color: #151321;
+}
+.saturn-home .welcome-actions span svg { width: 33%; height: auto; }
+.saturn-home .welcome-actions :is(a,button:enabled):hover { background: #ffffff12; }
+@container (max-width: 520px) {
+  .saturn-home .welcome-banner { padding-block: 12px; row-gap: 8px; }
+  .saturn-home .welcome-banner h1 { font-size: 7.6cqw; line-height: 1; row-gap: 8px; }
+  .saturn-home .welcome-banner h1 span:last-child { font-size: 9.4cqw; }
+}
+@container (max-width: 380px) {
+  .saturn-home .welcome-banner h1 { font-size: 7.3cqw; }
+  .saturn-home .welcome-banner p { font-size: 11px; }
+  .saturn-home .welcome-actions :is(a,button) { width: 21cqw; font-size: 10px; height: 36px; }
+  .saturn-home .welcome-actions button { width: 23cqw; gap: 6%; }
+}
 .saturn-home .home-row { margin-top: clamp(14px, 1.25vw, 24px); }
-.saturn-home .hero + .home-row { margin-top: 11px; }
-.saturn-home .home-row h2 { margin: 0 0 5px; font-size: clamp(19px, 1.55vw, 28px); letter-spacing: -.035em; }
+.saturn-home .welcome-banner + .home-row { margin-top: 11px; }
+.saturn-home .home-row h2 {
+  margin: 0 0 5px;
+  font: 700 clamp(19px, 1.55vw, 28px)/1.2 var(--heading);
+  letter-spacing: -.03em;
+}
 .saturn-home h2 a:hover { color: var(--accent); }
 .saturn-home .home-empty { font-size: 14px; padding-block: 5px; color: var(--soft); }
 .saturn-home .home-cards {
@@ -86,7 +114,6 @@
   gap: var(--tile-gap);
 }
 .saturn-home .art { border-radius: 9px; margin: 0; }
-.saturn-home .hero + .home-row .art { aspect-ratio: 1.3; }
 .saturn-home .card-main { border-radius: 9px; }
 .saturn-home .track-copy {
   position: absolute;
@@ -129,13 +156,6 @@
 }
 @media (max-width: 650px) {
   .saturn-home { margin: 0; --tile-gap: 11px; }
-  .saturn-home .hero { height: 116px; }
-  .saturn-home .hero-content { max-width: calc(100% - 112px); padding-left: 12px; }
-  .saturn-home .hero h1 { font-size: 25px; margin-bottom: 15px; }
-  .saturn-home .mix-link { top: 14px; right: 10px; font-size: 11px; gap: 4px; padding-inline: 7px; }
-  .saturn-home .hero-controls { bottom: 14px; right: 10px; }
-  .saturn-home .hero-controls .glass { width: 34px; height: 34px; }
-  .saturn-home .mix-play { min-height: 34px; }
   .saturn-home .home-cards { grid-auto-columns: clamp(122px, 35vw, 160px); scrollbar-width: none; }
   .saturn-home .home-row { margin-top: 18px; }
   .saturn-home .home-row h2 { margin-bottom: 7px; }

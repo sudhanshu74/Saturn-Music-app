@@ -1,8 +1,7 @@
 import { useContext, useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { motion, AnimatePresence } from 'motion/react';
 import {
-  ChevronLeft, ChevronRight, ListMusic, AudioLines, Flame, Plus, ArrowRight, Trash2,
+  ChevronRight, ListMusic, Plus, ArrowRight, Trash2,
   Search, Heart, ListPlus, History, Radio, Play,
 } from 'lucide-react';
 import { api } from '../utils/api';
@@ -14,50 +13,28 @@ import { PlayIcon, Empty, Artwork } from './Common';
 import SongCard from './SongCard';
 import './Home.css';
 
-function Hero() {
-  const { mixes, loading, refreshCatalog } = useLibrary();
-  const [active, setActive] = useState('chart');
-  const featured = mixes.find(item => item.id === 'chart') || mixes[0];
-  const mix = mixes.find(item => item.id === active) || featured;
-  const slide = mixes.indexOf(mix);
+function WelcomeBanner() {
+  const { mixes } = useLibrary();
   const { playing, queueSource, play, toggle } = useAudio();
-  if (!mix) return <section className="hero slide-0" aria-label="Featured mixes">
-    <div className="hero-bg"><img src="/art/orbit.webp" alt="" /></div>
-    <div className="hero-content">
-      <h1>{loading ? 'Finding music…' : 'Explore music'}</h1>
-      {!loading &&
-        <button className="outline" onClick={refreshCatalog}>Refresh music</button>}
-    </div>
-  </section>;
-  const selected = queueSource === mix.id;
-  const playingMix = selected && playing;
-  const change = delta => setActive(mixes[(slide + delta + mixes.length) % mixes.length].id);
-  return <section className={'hero slide-' + slide} aria-label="Featured mixes">
-    <AnimatePresence initial={false}>
-      <motion.div className="hero-bg" key={mix.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }} transition={{ duration: .65 }}>
-        {mix === featured ? <img src="/art/orbit.webp" alt="" /> : <Artwork song={mix.cover} />}
-      </motion.div>
-    </AnimatePresence>
-    <div className="stars" aria-hidden="true">
-      {Array.from({ length: 24 }, (_, i) => <i key={i} style={{ left: (i * 47 % 98) + '%', top: (i * 23 % 60) + '%', animationDelay: -(i * .78) + 's' }} />)}
-    </div>
-    <Link to={'/mix/' + mix.id} aria-label="View mix tracks" title="View mix tracks" className="mix-link">
-      <Flame size={14} />Featured Mix
-    </Link>
-    <div key={mix.id} className="hero-content">
-      <h1 title={mix.name}>{mix.name}</h1>
-      <button className="mix-play" onClick={() => selected ? toggle() : play(mix.songs[0], mix.songs, mix.id)}>
-        <PlayIcon playing={playingMix} size={13} />{playingMix ? 'Pause mix' : 'Play mix'}<AudioLines size={15} />
+  const mix = mixes.find(item => item.id === 'chart') || mixes[0];
+  const selected = mix && queueSource === mix.id;
+
+  return <section className="welcome-banner" aria-labelledby="welcome-title">
+    <h1 id="welcome-title">
+      <span>Improve your</span>{' '}
+      <span>Music <strong>Taste</strong></span>
+    </h1>
+    <div className="welcome-actions">
+      <Link to="/explore">Explore</Link>
+      <button type="button" aria-label={selected && playing ? 'Pause mix' : 'Play mix'} disabled={!mix}
+        onClick={() => selected ? toggle() : play(mix.songs[0], mix.songs, mix.id)}>
+        <svg aria-hidden="true" viewBox="0 0 112 40" stroke="currentColor" strokeWidth="2.5">
+          <path d="M2 16v8 M8 9v22 M14 4v32 M20 8v24 M26 5v30 M32 16v8 M38 10v20 M44 4v32 M50 1v38 M56 6v28 M62 11v18 M68 14v12 M74 4v32 M80 1v38 M86 7v26 M92 11v18 M98 5v30 M104 10v20 M110 16v8" />
+        </svg>
+        <span aria-hidden="true"><PlayIcon /></span>
       </button>
     </div>
-    {mixes.length > 1 && <div className="hero-controls">
-      <div className="indicators">
-        {mixes.map((m, i) => <button key={m.id} onClick={() => setActive(m.id)} aria-label={'Show ' + m.name} aria-current={i === slide} />)}
-      </div>
-      <button className="glass" aria-label="Previous mix" onClick={() => change(-1)}><ChevronLeft /></button>
-      <button className="glass" aria-label="Next mix" onClick={() => change(1)}><ChevronRight /></button>
-    </div>}
+    <p>Discover new sounds.<br />Find your next favourite.</p>
   </section>;
 }
 
@@ -84,7 +61,7 @@ function Home() {
   const suggestions = personalized ? daily
     : unique([...chart.slice(homeRowSize), ...originals, ...chart.slice(0, homeRowSize)]);
   return <div className="saturn-home">
-    <Hero />
+    <WelcomeBanner />
     <HomeRow title="Daily Mix" to={personalized ? '/daily' : undefined} songs={suggestions}
       empty={loading ? 'Finding music…' : 'No tracks available yet.'}
       error={user && !chartError && dailyError} retry={refreshCatalog} />
