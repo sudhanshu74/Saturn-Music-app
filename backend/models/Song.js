@@ -6,6 +6,7 @@ const bytes = { type: Number, required: true, min: 1, validate: Number.isSafeInt
 const audioStorage = new mongoose.Schema({
   provider: { type: String, enum: ['cloudinary'], required: true },
   publicId: identifier,
+  duration: { type: Number, min: 1 },
   assetId: { type: String, maxlength: 512 },
   secureUrl: {
     type: String, required: true, maxlength: 2048,
@@ -23,6 +24,9 @@ const audioStorage = new mongoose.Schema({
 const coverStorage = new mongoose.Schema({
   provider: { type: String, enum: ['imagekit'], required: true },
   fileId: identifier,
+  checksum: { type: String, match: /^[a-f0-9]{64}$/ },
+  width: { type: Number, min: 1 },
+  height: { type: Number, min: 1 },
   path: { type: String, required: true, maxlength: 1024, match: /^\/(?!\/)/ },
   format: { type: String, required: true, enum: ['webp'] },
   bytes,
@@ -39,6 +43,7 @@ const songSchema = new mongoose.Schema({
   duration: Number,
   audioStorage: { type: audioStorage, select: false },
   coverStorage: { type: coverStorage, select: false },
+  uploadFingerprint: { type: String, select: false },
   managedGridFS: { type: Boolean, select: false },
   audioFile: { type: mongoose.Schema.Types.ObjectId, select: false },
   coverFile: { type: mongoose.Schema.Types.ObjectId, select: false },

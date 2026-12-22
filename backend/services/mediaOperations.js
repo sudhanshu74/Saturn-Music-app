@@ -1,8 +1,10 @@
 const mongoose = require('mongoose');
+const fs = require('node:fs/promises');
 const ArtistMedia = require('../models/ArtistMedia');
 const Song = require('../models/Song');
 const Playlist = require('../models/Playlist');
 const media = require('./media');
+const { checksum } = require('./providerRequest');
 const { publicFields } = require('./catalog');
 
 class ExpiredReservation extends Error {}
@@ -13,13 +15,53 @@ const transaction = work => mongoose.connection.transaction(work, {
   readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' },
 });
 
-// A cleanup entry survives a crash or GridFS error without occupying a slot.
-async function cleanup(owner, operation) {
+// A journal entry is a durable intent, never a client-supplied provider URL.
+async function record(owner, op, field, asset, state = 'reserved') {
+  const match = { _id: op._id, state };
+  if (state === 'reserved') match.expiresAt = { $gt: new Date() };
+  const result = await ArtistMedia.updateOne({ _id: owner, operations: { $elemMatch: match } },
+    { $set: { ['operations.$.' + field]: asset } }, { writeConcern: { w: 'majority' } });
+  if (!result.matchedCount) throw new ExpiredReservation('Upload reservation expired');
+  op[field] = asset;
+}
+
+async function removeCloud(owner, op, field, adapter) {
+  const expected = op[field];
+  if (!adapter || !expected.checksum) return false;
+  const audio = field === 'audioStorage';
+  const key = audio ? 'publicId' : 'path';
+  const immutable = audio ? 'assetId' : 'fileId';
+  if (adapter.identify(op._id, expected)[key] !== expected[key]) return false;
+  const found = await adapter.lookup(expected);
+  // A missing upload without an acknowledgement can still arrive later.
+  if (!found) return !!expected[immutable];
+  const referenced = await Song.exists({ $or: [
+    { [field + '.' + key]: found[key] }, { [field + '.' + immutable]: found[immutable] },
+  ] });
+  if (referenced) return false;
+  // Persist the immutable ID before deletion, even after an upload timeout.
+  if (!expected[immutable]) await record(owner, op, field, found, 'cleanup');
+  await adapter.remove(found);
+  return true;
+}
+
+async function cleanup(owner, operation, providers) {
   const match = { _id: operation._id, state: 'cleanup' };
   try {
-    const removed = await media.removeUpload(operation);
+    if ((operation.audioStorage || operation.coverStorage) && await Song.exists({ _id: operation._id })) return;
+    let complete = true;
+    for (const kind of ['audio', 'cover']) {
+      const field = kind + 'Storage';
+      if (!operation[field]) continue;
+      try {
+        if (!await removeCloud(owner, operation, field, providers[kind])) complete = false;
+      } catch { complete = false; }
+    }
+    const retained = operation.preserveGridFS ||
+      ((operation.audioFile || operation.coverFile) && !await media.removeUpload(operation));
+    if (!complete) return;
     await ArtistMedia.updateOne({ _id: owner, operations: { $elemMatch: match } },
-      removed ? { $pull: { operations: match } } : { $set: { 'operations.$.state': 'retained' } });
+      retained ? { $set: { 'operations.$.state': 'retained' } } : { $pull: { operations: match } });
   } catch {
     console.warn('Media cleanup pending for upload', String(operation._id));
   }
@@ -27,41 +69,50 @@ async function cleanup(owner, operation) {
 
 // Mutually exclusive with publication, including when commit acknowledgement
 // was lost. Never delete bytes based solely on a failed read or thrown error.
-async function cancel(owner, operation) {
+async function cancel(owner, operation, providers) {
   const match = { _id: operation._id, state: 'reserved' };
   const result = await ArtistMedia.updateOne({ _id: owner, operations: { $elemMatch: match } },
     { $set: { 'operations.$.state': 'cleanup' } }, { writeConcern: { w: 'majority' } });
-  if (result.matchedCount) await cleanup(owner, operation);
+  if (result.matchedCount) await cleanup(owner, operation, providers);
   return result.matchedCount > 0;
 }
 
-async function reserve(owner, withCover) {
+async function reserve(owner, withCover, providers = {}, fingerprint) {
   // Initialize outside the transaction to avoid competing first-time upserts.
   const journal = await ArtistMedia.findOneAndUpdate({ _id: owner }, { $setOnInsert: { operations: [] } },
     { upsert: true, returnDocument: 'after' }).lean();
   for (const op of journal.operations) {
-    if (op.state === 'reserved' && op.expiresAt <= new Date()) await cancel(owner, op);
-    if (op.state === 'cleanup') await cleanup(owner, op);
+    if (op.state === 'reserved' && op.expiresAt <= new Date()) await cancel(owner, op, providers);
+    if (op.state === 'cleanup') await cleanup(owner, op, providers);
   }
   const op = {
     _id: new mongoose.Types.ObjectId(), state: 'reserved', expiresAt: new Date(Date.now() + LEASE_MS),
-    audioFile: new mongoose.Types.ObjectId(),
-    coverFile: withCover ? new mongoose.Types.ObjectId() : undefined,
+    fingerprint,
+    audioFile: providers.audio ? undefined : new mongoose.Types.ObjectId(),
+    coverFile: withCover && !providers.cover ? new mongoose.Types.ObjectId() : undefined,
   };
   const full = new Error('Artist quota reached');
+  const replay = new Error('Duplicate upload');
   try {
     await transaction(async session => {
       // Every admission writes the same artist document before counting. A
       // concurrent admission or publish forces a retry with a fresh snapshot.
       const current = await ArtistMedia.findByIdAndUpdate(owner, { $push: { operations: op } },
         { session, returnDocument: 'after' }).lean();
+      if (fingerprint) {
+        replay.song = await Song.findOne({ owner, uploadFingerprint: fingerprint })
+          .select(publicFields).session(session).lean();
+        if (replay.song || current.operations.some(item => item.state === 'reserved' &&
+            !item._id.equals(op._id) && item.fingerprint === fingerprint)) throw replay;
+      }
       const pending = current.operations.filter(item => item.state === 'reserved').length;
       const retained = await Song.countDocuments({ owner }).session(session);
       if (retained + pending > MAX_SONGS) throw full;
     });
   } catch (error) {
     if (error === full) return null;
-    await cancel(owner, op);
+    if (error === replay) return { replay: replay.song };
+    await cancel(owner, op, providers);
     throw error;
   }
   return op;
@@ -75,27 +126,52 @@ async function publish(owner, op, track) {
     const result = await ArtistMedia.updateOne({ _id: owner, operations: { $elemMatch: reservation } },
       { $pull: { operations: { _id: op._id } } }, { session });
     if (!result.matchedCount) throw new ExpiredReservation('Upload reservation expired');
-    const { _id, audioFile, coverFile } = op;
+    const { _id, audioFile, coverFile, audioStorage, coverStorage } = op;
     const base = '/api/releases/' + _id;
     await Song.create([{
-      ...track, _id, owner, audioFile, coverFile, managedGridFS: true,
-      audioUrl: base + '/audio', coverUrl: coverFile ? base + '/cover' : '/art/orbit.webp',
+      ...track, _id, owner, audioFile, coverFile, audioStorage, coverStorage,
+      managedGridFS: !!(audioFile || coverFile), uploadFingerprint: op.fingerprint,
+      audioUrl: base + '/audio', coverUrl: coverFile || coverStorage ? base + '/cover' : '/art/orbit.webp',
     }], { session });
     return Song.findById(_id).select(publicFields).session(session).lean();
   });
 }
 
-async function upload(owner, track, audio, image) {
-  const op = await reserve(owner, !!image);
+async function storeCloud(owner, op, field, adapter, prepared) {
+  const intent = adapter.identify(op._id, prepared.meta);
+  await record(owner, op, field, intent);
+  const asset = await adapter.upload(prepared.data, intent);
+  op[field] = asset; // Also fence a late writer if its lease expires during I/O.
+  await record(owner, op, field, asset);
+}
+
+// The release route passes no adapters. Phase 2.2 exercises this path only via
+// explicit injection in isolated tests. Environment values cannot enable it.
+async function upload(owner, track, audio, image, providers = {}) {
+  const cloudAudio = providers.audio && await providers.audio.prepare(audio);
+  const cloudCover = image && providers.cover && await providers.cover.prepare(image);
+  let fingerprint;
+  if (cloudAudio || cloudCover) {
+    const audioHash = cloudAudio?.meta.checksum ?? checksum(await fs.readFile(audio.path));
+    const coverHash = cloudCover?.meta.checksum ?? (image && checksum(image));
+    fingerprint = checksum(JSON.stringify([track.title, track.album, track.genre, audioHash, coverHash]));
+  }
+  const op = await reserve(owner, !!image, providers, fingerprint);
   if (!op) return null;
+  if (Object.hasOwn(op, 'replay')) {
+    if (op.replay) return op.replay;
+    throw new Error('An identical upload is already in progress');
+  }
   let publishing = false;
   try {
-    await media.storeMedia(op.audioFile, audio.path, audio.mime, op._id);
-    if (image) await media.storeMedia(op.coverFile, image, 'image/webp', op._id);
+    if (cloudAudio) await storeCloud(owner, op, 'audioStorage', providers.audio, cloudAudio);
+    else await media.storeMedia(op.audioFile, audio.path, audio.mime, op._id);
+    if (cloudCover) await storeCloud(owner, op, 'coverStorage', providers.cover, cloudCover);
+    else if (image) await media.storeMedia(op.coverFile, image, 'image/webp', op._id);
     publishing = true;
     return await publish(owner, op, track);
   } catch (error) {
-    if (!await cancel(owner, op)) {
+    if (!await cancel(owner, op, providers)) {
       const committed = await Song.findOne({ _id: op._id, owner }).select(publicFields).lean();
       if (committed) return committed;
       // A stalled stream can finish after another request reclaimed its lease.
@@ -103,28 +179,31 @@ async function upload(owner, track, audio, image) {
       if (!publishing || error instanceof ExpiredReservation) {
         await ArtistMedia.updateOne({ _id: owner, 'operations._id': { $ne: op._id } },
           { $push: { operations: { ...op, state: 'cleanup' } } });
-        await cleanup(owner, op);
+        await cleanup(owner, op, providers);
       }
     }
     throw error;
   }
 }
 
-async function unpublish(owner, id) {
+async function unpublish(owner, id, providers = {}) {
   const operation = await transaction(async session => {
     const song = await Song.findOneAndDelete({ _id: id, owner }, { session })
       .select('+audioFile +coverFile +managedGridFS +audioStorage +coverStorage').lean();
     if (!song) return null;
-    const { _id, audioFile, coverFile } = song;
-    const managed = song.managedGridFS && !song.audioStorage && !song.coverStorage;
-    const op = { _id, audioFile, coverFile, state: managed ? 'cleanup' : 'retained' };
-    if (audioFile || coverFile) {
+    const { _id, audioFile, coverFile, audioStorage, coverStorage } = song;
+    const preserveGridFS = !!((audioFile || coverFile) &&
+      (!song.managedGridFS || (audioFile && audioStorage) || (coverFile && coverStorage)));
+    const cloud = audioStorage || coverStorage;
+    const op = { _id, audioFile, coverFile, audioStorage, coverStorage, preserveGridFS,
+      state: preserveGridFS && !cloud ? 'retained' : 'cleanup' };
+    if (audioFile || coverFile || cloud) {
       await ArtistMedia.updateOne({ _id: owner }, { $push: { operations: op } }, { session, upsert: true });
     }
     await Playlist.updateMany({ 'songs._id': id }, { $pull: { songs: { _id: id } } }, { session });
     return op;
   });
-  if (operation?.state === 'cleanup') await cleanup(owner, operation);
+  if (operation?.state === 'cleanup') await cleanup(owner, operation, providers);
   return !!operation;
 }
 

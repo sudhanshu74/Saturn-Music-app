@@ -1,8 +1,22 @@
 const mongoose = require('mongoose');
 
+// The intent is journaled before the remote write. An immutable provider ID
+// appears only once the upload or a subsequent lookup has been verified.
+const intent = new mongoose.Schema({
+  provider: { type: String, enum: ['cloudinary', 'imagekit'], required: true },
+  checksum: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
+  bytes: { type: Number, required: true, min: 1 },
+  format: String, duration: Number, width: Number, height: Number,
+  publicId: String, assetId: String, path: String, fileId: String,
+}, { _id: false });
+
 const operation = new mongoose.Schema({
   // The future (or deleted) Song ID. File IDs are allocated before writing bytes.
   _id: { type: mongoose.Schema.Types.ObjectId, required: true },
+  fingerprint: String,
+  audioStorage: intent,
+  coverStorage: intent,
+  preserveGridFS: Boolean,
   audioFile: mongoose.Schema.Types.ObjectId,
   coverFile: mongoose.Schema.Types.ObjectId,
   state: { type: String, enum: ['reserved', 'cleanup', 'retained'], required: true },

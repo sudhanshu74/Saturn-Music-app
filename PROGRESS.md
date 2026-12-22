@@ -80,4 +80,31 @@ Started from `7286ab7` on `feature/saturn-backend-v2`. **Stop for explicit appro
 - Release creation and deletion now require MongoDB transaction support. Confirm staging topology before later integration testing. The local demo requests loopback port 27137 for its member. No actual staging or production database, environment file, provider account or deployment was changed.
 - Reservations expire after five minutes. The next valid admission for that artist reclaims expired work and retries cleanup. There is no paid worker or global sweep. Interrupted files can remain in storage until that artist returns. Failed cleanup does not consume a retained-song slot.
 - Original GridFS files remain stored even after owner removal. Retention duration and any future disposal need a separate decision. There is no automatic legacy purge or migration. Existing external music release restrictions remain unresolved.
-- Next step only after approval is Phase 2.2, mocked cloud adapters for artist audio and song cover artwork. Capacity checks and live staging use, migration execution, Daily Mix persistence and deployment require their own approvals. Maintain the ₹0 infrastructure budget.
+
+## Phase 2.2 | Backend storage adapters
+
+Based on `636ecab` on `feature/saturn-backend-v2`. **Stopped for explicit Phase 2.3 approval.** No frontend changes. The approved design at `7286ab7` and the Phase 2.1 Studio limit messages remain intact.
+
+### Implementation and files
+
+- [x] `backend/services/cloudinary.js` uses the official signed server SDK with resource type `video` for audio. It rechecks a local file with the existing audio inspector and byte limit, supplies a buffer, refuses overwrites and checks the returned asset ID, public ID, type, format, duration, byte count and HTTPS delivery location.
+- [x] `backend/services/imagekit.js` accepts only the processed cover buffer. Sharp verifies a static, decodable WebP within 100,000 bytes and 800 × 800 pixels. The adapter sends the original processed bytes without further recompression, disables overwrites and verifies the returned file ID, path, URL, size and dimensions.
+- [x] `backend/services/providerRequest.js` bounds SDK waits to 12 seconds per request and sanitizes provider errors. A local SHA-256 digest and the allocated Song ID determine the expected provider name. The digest describes the submitted bytes. No remote file was downloaded to independently verify its contents.
+- [x] `backend/models/Song.js` and `backend/models/ArtistMedia.js` extend private media metadata and the operation journal. `backend/services/mediaOperations.js` accepts independently injected audio and cover adapters. The normal release route supplies neither. Public URLs, GridFS playback, seeking and saved references are unchanged. Cloud-only test fixtures have no active public delivery path.
+- [x] `backend/package.json` and `backend/package-lock.json` pin `cloudinary@2.12.0` for authenticated audio operations and `@imagekit/nodejs@7.15.0` for cover management. Only required transitive packages were added. `backend/.env.example` lists CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET, IMAGEKIT_PRIVATE_KEY and IMAGEKIT_URL_ENDPOINT. Values alone cannot enable cloud uploads. Real environment files were untouched.
+- [x] `backend/test/cloudMedia.test.js` adds 18 isolated tests. This `PROGRESS.md` records the checkpoint scope.
+
+### Recovery and limits
+
+The per-artist transactional admission checks an artist-scoped fingerprint of the submitted track metadata and bytes for cloud operations. An exact retry returns the existing public record. A matching in-flight request cannot consume a second reservation. A failed operation can be retried under a new reservation. The existing GridFS-only admission behavior is unchanged.
+
+The journal records the deterministic destination before each remote write, then records the verified immutable provider ID. No provider request runs inside a database transaction. Ambiguous writes trigger lookup. A lost MongoDB commit acknowledgement is checked against the committed song. Cancelled or expired reservations cannot publish. Cleanup verifies the expected namespace, immutable identity and absence of committed references before provider deletion. GridFS retention remains independent of cloud cleanup.
+
+Failed cleanup, mismatched identity and an unacknowledged upload that is still absent at lookup remain pending without occupying a song slot. The next admission for that artist with the relevant adapter can retry cleanup. A timed-out operation may still finish remotely. Persistent ambiguity requires review and the journal can grow. There is no background worker, live provider access, bulk cleanup or migration.
+
+### Verification and next gate
+
+- Final `npm test` in `backend` passed **56/56** with zero failures or skips, including 38 existing and 18 new tests. Node 22.18.0 used temporary MongoDB 8.3.16 databases and single-member replica sets. Both installed SDKs serialized uploads into in-memory mock transports. No real provider requests were made. `git diff --check` passed.
+- Mocked lost upload and delete responses, interrupted writes, expired and reclaimed leases, partial storage failures, database rollback, lost commit acknowledgement, duplicate submissions, malformed provider replies, replacement IDs, shared committed assets, mixed GridFS storage, private metadata and unchanged API URLs. Original artist, GridFS, JWT and catalog assertions were preserved.
+- Phase 2.3 requires separate approval for delivery and capacity safeguards. Before enabling uploads, verify free-plan status and remaining capacity, fail closed on stale or unknown usage, bound recovery traffic and verify the ₹0 billing constraints. Later authorized staging must confirm actual metadata and lookup semantics, CDN access, cache invalidation, HEAD, ranges and browser seeking. No live SDK account or delivery behavior was verified here.
+- No production or staging account access, deployment, migration or Daily Mix changes. External promotional-content compliance remains a separate release blocker.
