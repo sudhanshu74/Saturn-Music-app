@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const sharp = require('sharp');
 const crypto = require('node:crypto');
 const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server-core');
+const { MongoMemoryReplSet } = require('mongodb-memory-server-core');
 const request = require('supertest');
 
 process.env.NODE_ENV = 'test';
@@ -55,7 +55,7 @@ async function account(username, role) {
 
 before(async () => {
   cover = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#393529' } }).png().toBuffer();
-  db = await MongoMemoryServer.create();
+  db = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(db.getUri());
   listener = await account('Listener');
   artist = await account('Star', 'artist');

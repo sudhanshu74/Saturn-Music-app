@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const express = require('express');
 const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server-core');
+const { MongoMemoryReplSet } = require('mongodb-memory-server-core');
 
 async function startDemo({ host = '127.0.0.1', port = 3000, configure } = {}) {
   if (process.env.NODE_ENV === 'production') throw new Error('Use server.js for production.');
@@ -17,8 +17,10 @@ async function startDemo({ host = '127.0.0.1', port = 3000, configure } = {}) {
   process.env.JWT_SECRET = secrets.slice(0, 64);
   process.env.REFRESH_TOKEN_SECRET = secrets.slice(64);
   process.env.REDIS_URL = '';
-  const mongo = await MongoMemoryServer.create({
-    instance: { dbPath, storageEngine: 'wiredTiger' },
+  const mongo = await MongoMemoryReplSet.create({
+    // Upload reservations require transactions. Keep the single member and its address stable across demo restarts.
+    instanceOpts: [{ dbPath, port: 27137 }],
+    replSet: { count: 1, storageEngine: 'wiredTiger' },
     binary: { downloadDir: path.join(dir, 'bin') },
   });
   await mongoose.connect(mongo.getUri('saturn_demo'));

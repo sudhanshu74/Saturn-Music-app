@@ -48,9 +48,36 @@ Changed only `frontend/src/components/MainContent.jsx`, `frontend/src/components
 
 The unbranded prototype is for local review only. [Apple Search API conditions](https://performance-partners.apple.com/search-api) restrict promotional content to promoting the corresponding store item, with a nearby approved purchase badge and link, and a courtesy credit for samples. Samples are stream-only and must not be downloaded, saved, cached, synchronized with video or used for independent entertainment. The prototype omits those disclosures by request and retains continuous playback, automatic advancement and repeat for promotional content. Review permitted use, attribution, links and playback rights before public release. No change to playback behavior is authorized in Phase 1.
 
-## Phase 2 | Awaiting explicit approval
+## Phase 2.1 | Local database and upload foundations
 
-- [ ] After approval, verify the isolated staging database and available free-tier capacity before integration tests or enabling uploads.
-- [ ] Add backward-compatible MongoDB media references, Cloudinary audio and ImageKit WebP processing. Validate actual content and handle failed uploads. Enforce three retained songs per artist under concurrency, audio below 2,000,000 bytes, covers up to 100,000 bytes, profiles up to 50,000 bytes and existing banners only up to 150,000 bytes.
-- [ ] Preserve existing IDs, ownership, GridFS files and playback. Prepare optional dry-run and verified single-song migration, retry and rollback. Migration execution requires separate approval.
-- [ ] Run focused staging regressions, document results and create a separate local checkpoint. Maintain the ₹0 budget.
+Started from `7286ab7` on `feature/saturn-backend-v2`. **Stop for explicit approval before Phase 2.2.**
+
+- [x] Added optional private Cloudinary audio and ImageKit cover metadata to Song. Existing IDs, owners, GridFS fields, URLs, public projections and saved references require no backfill. Phase 2.1 still writes new media to GridFS. No cloud connection or provider SDK was added.
+- [x] Enforced at most three retained songs per owner, counting all owner records and outstanding reservations. Artists already over quota keep all tracks and cannot publish until below three. The existing hourly limiter remains separate.
+- [x] Added a small per-artist MongoDB journal. Admission writes the artist document before counting in a snapshot transaction. Publication consumes the reservation and creates the Song atomically. GridFS streaming and media processing run outside transactions. A lost commit acknowledgement is checked against durable state before cleanup.
+- [x] Enforced audio below 2,000,000 bytes, incoming cover up to 100,000 bytes and processed WebP up to 100,000 bytes. Reused Multer, music-metadata and Sharp with content, duration, truncation and static-image checks and bounded compression attempts. Studio changes are limited to existing validation and size messages.
+- [x] Kept GridFS GET, HEAD and seeking behavior. Owner deletion atomically removes the public release and playlist/like references. The journal keeps the owner's original song ID and legacy file IDs. Only new, explicitly managed uploads are eligible for automatic file cleanup. Files with missing or mismatched upload markers are preserved.
+- [x] Left authentication, RBAC, Brevo, Redis, discovery, Daily Mix, play logging, the global player and frontend design unchanged. No profile or banner workflow was added.
+
+### Files changed in Phase 2.1
+
+- `backend/models/Song.js`, `backend/models/ArtistMedia.js` — hidden metadata and per-artist reservations.
+- `backend/routes/releases.js`, `backend/services/media.js`, `backend/services/mediaOperations.js` — admission, validation, publication, deletion and recovery.
+- `backend/demo.js` — one local replica-set member using the existing demo data directory and a stable port for transactions.
+- `backend/test/artist.test.js` — changed only the disposable database fixture. All prior assertions remain intact.
+- `backend/test/media.test.js` — 14 new tests. `frontend/src/pages/Studio.jsx` — size validation and text. `PROGRESS.md` — this record.
+
+### Verification
+
+- Baseline `npm test` in `backend` passed 24/24. Final suite passed **38/38**, no skips, using Node 22.18.0 and the cached MongoDB 8.3.16 binary. Temporary replica sets were used for media tests. External interactions were mocked or disabled.
+- Tested 1,999,999 / 2,000,000 / 2,000,001 audio bytes, 100,000 / 100,001 cover bytes, real WebP processing and simulated exact encoder output sizes. Invalid files, zero duration, unsupported PCM variants and truncated WAV were rejected. Binary playback fixtures were PCM WAV. Real MP3 and AAC playback was not exercised.
+- Tested sequential uploads, six simultaneous requests for one slot and six for an empty artist, grandfathered owners, owner-only removal, reservation expiry, late writes, failed cleanup retries, aborted transactions and lost acknowledgements. Verified public responses, saved references, range requests, post-deletion 404s and byte-identical retained legacy media.
+- Optimized frontend build passed with Vite 6.4.6 in staging mode, loopback API override and an ignored output directory. No browser redesign checks were needed. `git diff --check` passed.
+- An extra disposable restart check initially lost an immediately stopped fixture write and reused a cached port selection. After explicitly flushing the fixture and reusing the same address, the standalone test record survived two single-member replica-set starts and both transactions committed. The existing demo database was not opened.
+
+### Operational limits and approval hold
+
+- Release creation and deletion now require MongoDB transaction support. Confirm staging topology before later integration testing. The local demo requests loopback port 27137 for its member. No actual staging or production database, environment file, provider account or deployment was changed.
+- Reservations expire after five minutes. The next valid admission for that artist reclaims expired work and retries cleanup. There is no paid worker or global sweep. Interrupted files can remain in storage until that artist returns. Failed cleanup does not consume a retained-song slot.
+- Original GridFS files remain stored even after owner removal. Retention duration and any future disposal need a separate decision. There is no automatic legacy purge or migration. Existing external music release restrictions remain unresolved.
+- Next step only after approval is Phase 2.2, mocked cloud adapters for artist audio and song cover artwork. Capacity checks and live staging use, migration execution, Daily Mix persistence and deployment require their own approvals. Maintain the ₹0 infrastructure budget.

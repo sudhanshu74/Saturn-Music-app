@@ -74,8 +74,8 @@ function Upload({ onPublished, close }) {
   function choose(file, image = false) {
     if (!file || busy) return;
     setError('');
-    if (file.size > (image ? 5 : 30) * 1024 * 1024) {
-      return setError(image ? 'Choose cover art up to 5 MB.' : 'Choose audio up to 30 MB.');
+    if (image ? file.size > 100_000 : file.size >= 2_000_000) {
+      return setError(image ? 'Choose cover art up to 100 KB.' : 'Choose audio smaller than 2 MB.');
     }
     if (image) setCover(file);
     else {
@@ -101,10 +101,10 @@ function Upload({ onPublished, close }) {
     <form onSubmit={submit}>
       <fieldset disabled={busy}>
         <FilePicker name="audio" file={sound} onSelect={file => choose(file)} accept=".mp3,.wav,.m4a"
-          label="Choose audio or drop it here" hint="MP3, WAV or M4A · Up to 30 MB" />
+          label="Choose audio or drop it here" hint="MP3, WAV or M4A · Under 2 MB" />
         {audioUrl && <audio controls src={audioUrl} onPlay={() => audio.pause()} preload="metadata" />}
         <FilePicker name="cover" file={cover} cover={imageUrl} onSelect={file => choose(file, true)} accept=".png,.jpg,.jpeg,.webp"
-          label="Add cover art (optional)" hint="JPG, PNG or WebP · Up to 5 MB" />
+          label="Add cover art (optional)" hint="JPG, PNG or WebP · Up to 100 KB" />
         {cover && <button type="button" className="text-link" onClick={() => setCover(null)}>Remove cover</button>}
         <label>Track title<input name="title" required maxLength={100} placeholder="Track title" value={title} onChange={e => setTitle(e.target.value)} /></label>
         <div className="fields">
