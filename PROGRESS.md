@@ -190,3 +190,47 @@ Parent `051ff2d`, branch `feature/saturn-backend-v2`. No streaming gateway, Work
 
 - [x] Final backend npm test passed **86/86**, including all 74 existing tests and 12 additions, with zero failures or skips. Used cached local MongoDB binaries and disposable databases, mock provider transports and a deterministic Redis test double. The Redis Lua script itself was not executed against a real server.
 - [x] `backend/test/cloudMedia.test.js`, `backend/test/capacity.test.js` and `backend/test/playback.test.js` cover authenticated upload and recovery, signed origin structure, legacy handling, independent proof, session binding, expiration, renewal, revocation, deletion, concurrent byte/request admission, stream leases, emergency stop, storage failures and public response isolation. The initial playback fixture used a private session helper and was corrected to use the existing login function.
+
+## Phase 2.3.5 | Local secure playback compatibility prototype
+
+Based on `8eede109ddd0b85bbca54a36a69ea93a7825a79e`. Only `tools/playback-lab/{mock.cjs,client.js,worker.js,run.cjs}` and this log. No production imports, route, registration, UI, auth, guest policy, provider or environment changes. Disabled by isolation. This browser Service Worker is unrelated to Cloudflare Workers.
+
+### Reproduction and scope
+
+Use Node 22, installed Chrome and a disposable external Playwright 1.66.1 installation with Firefox and WebKit. No project dependencies changed. From the repository root in PowerShell, with the external test installation already present:
+
+```powershell
+$lab = Join-Path $env:TEMP 'saturn-235-8eede10'
+$env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $lab 'browsers'
+$env:NODE_PATH = Join-Path $lab 'node_modules'
+node tools/playback-lab/run.cjs
+```
+
+The harness starts two ephemeral HTTP origins on 127.0.0.1, launches disposable browser contexts and closes them and the servers afterward. It generates original mono 44.1 kHz PCM WAVs in RAM. The mock writes up to 16 KiB per 20 ms timer, subject to scheduling and backpressure. Separate ports exercise CORS with credentials omitted. They are same-site and do not reproduce actual Vercel/Render deployment. Autoplay is relaxed for automated desktop playback. No mobile gesture claims.
+
+- Worker requests proof from the initiating controlled page on demand. Exact protected GET paths only, no query parameters. Separate in-memory mock bearer and track grant, one retry on expiration, Range forwarding, pull-based streaming, response-header allowlist, cancellation by tab. The mock uses forced expiry and reissue and does not execute real JWT or Redis logic.
+- Blob path uses the same proof, bounded streaming read, strict length below 2,000,000 bytes, reused current selection, cancellation and URL revocation. The selected track may remain in browser memory. Already delivered audio cannot be revoked.
+- Chrome initially reused buffered media on reselection of a stable URL. Each new selection now gets a fresh nonsecret path suffix, with no authority conveyed by the suffix. Pause/resume retains the current source. Never store that temporary path in playlists or history.
+- Measurements below are single local samples under concurrent browser testing. Startup is play invocation to play promise resolution. Byte counters record gateway payload writes as observed from the runner, including in-flight bytes. Early stop was requested 150 ms after playback began. Heap is a noisy Chrome JS heap delta, excluding native decoder memory. No production estimates.
+
+### Measured results
+
+| Engine / transport | Start ms (500000 / 1000000 / 1999998 B) | Bytes at start | Bytes on early stop | Extra bytes during two seeks on largest | JS heap delta bytes |
+| --- | --- | --- | --- | --- | --- |
+| Chrome 159 worker | 378 / 386 / 384 | 245760 each | 344064 / 344064 / 327680 | 49152 | 28387 / 237015 / 13376 |
+| Chrome 159 Blob | 964 / 1934 / 3850 | whole file | whole file | 0 | 1055674 / 2054067 / 4100239 |
+| Firefox 162 worker | 62 / 46 / 47 | 32768 each | 131072 / 114688 / 114688 | 32768 | unavailable |
+| Firefox 162 Blob | 911 / 1808 / 3783 | whole file | whole file | 0 | unavailable |
+
+- [x] Chrome and Firefox passed play/pause, forward/back seeks, next/previous, automatic advance, shuffle/repeat, rapid switch cancellation, forced expiry/reissue, logout, revocation and explicit retry after an interrupted response. One grant POST, one audio GET and two OPTIONS per measured start. No extra transfer on reselect. Seeking run used three Chrome worker GETs, two Firefox worker GETs and one Blob GET each including the initial load. All 13 Blob URLs per supported engine were revoked. Exact 2000000-byte Blob rejected.
+- [x] All three engines passed activation, 200/206/416 fetch checks, rejection outside route scope, missing proof, permission-only and unauthorized context checks, two-tab isolation, revocation and reload followed by explicit session restoration. Zero Cache Storage keys, localStorage items or IndexedDB databases inspected after reload. No gateway cookies or URL query credentials. Mock origin only, no provider URLs. Chrome CDP worker stop and subsequent authorized request passed. Firefox/WebKit process termination unverified. Tabs used distinct synthetic sessions.
+- [!] Windows Playwright WebKit 27.2 played the HTTP WAV control but returned native media error 4 for both transports. Worker path generated zero protected transfers, Blob generated one. Unsupported capability recorded separately from successful HTTP checks. Do not infer Safari behavior. Home screen/background and lock-screen playback unverified because headless pages never became hidden. Real iPhone, Safari, MP3/AAC decoding, cross-site refresh and device memory remain outstanding.
+- [x] Backend npm test passed 86/86 with no failures or skips, isolated MongoDB and mocked providers. No changes to production code.
+
+### Decision and remaining gates
+
+Prefer the worker when native playback is verified. Use authenticated Blob for compatible browsers only. Never downgrade failed authorization to a public path. Keep both isolated. Before integration, adapt the existing backend issue/renew/reserve interface to HTTP with independent proof, explicit expiry versus revocation responses, and no credentials in URLs. Renew before expiry or issue fresh after checking the active session. Coalesce overlapping grants, coordinate the single generation per sid across tabs, normalize open/suffix ranges, enforce lease deadlines, release on cancellation and reconcile reserved versus actual bytes. Full-response reservations currently remain charged even on early cancellation. Require exact CORS origins and header allowlists, client-bound worker messages, no-store and no redirects. Keep all provider signatures server-side. Resolve WebKit and real mobile controls before rollout.
+
+Separate Redis integration plan pending approval: run a disposable loopback Redis instance using a unique namespace, with persistence off and isolated MongoDB. Exercise real EVAL compare-and-set races from multiple clients, lease caps, TTL rollover, grant replacement, aggregate exhaustion and stale releases. Inject disconnects and timeout before and after CAS, evict the exact session key under memory pressure, restart Redis and verify denial until reauthorization and no durable budget reset. Check discovery cache fallback independently. Destroy only disposable resources.
+
+Rollback requires stopping the lab and closing its temporary browser profiles. No app switch or data restoration needed. Revert only this lab checkpoint if its files are no longer wanted. No live gateway, provider, player or Redis integration approved here.
