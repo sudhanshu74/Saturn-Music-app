@@ -66,18 +66,21 @@ function mocks() {
         const key = options.public_id;
         if (sounds.has(key)) throw { http_code: 409 };
         const asset = { asset_id: randomUUID(), public_id: key, bytes: data.length, duration: 1,
-          resource_type: 'video', type: 'upload', format: 'wav',
-          secure_url: 'https://res.cloudinary.com/fixture/video/upload/v1/' + key + '.wav' };
+          resource_type: 'video', type: 'authenticated', version: 1, audio: { codec: 'pcm_s16le' }, format: 'wav',
+          secure_url: 'https://res.cloudinary.com/fixture/video/authenticated/v1/' + key + '.wav' };
         sounds.set(key, asset);
         return asset;
       },
     },
     api: {
-      async resource(key) {
+      async resource(key, options) {
+        assert.equal(options.type, 'authenticated');
+        assert.equal(options.media_metadata, true);
         if (!sounds.has(key)) throw { error: { http_code: 404 } };
         return sounds.get(key);
       },
-      async delete_resources_by_asset_ids([key]) {
+      async delete_resources_by_asset_ids([key], options) {
+        assert.equal(options.type, 'authenticated');
         calls.removed.push(key);
         for (const [name, item] of sounds) if (item.asset_id === key) sounds.delete(name);
         return { deleted: { [key]: 'deleted' } };
@@ -120,6 +123,7 @@ test('signed, non-overwriting audio and WebP requests yield private metadata and
   const { data, options } = calls.audio[0];
   assert.deepEqual(data, wav);
   assert.equal(options.resource_type, 'video');
+  assert.equal(options.type, 'authenticated');
   assert.ok(options.api_key && options.api_secret && options.timeout === TIMEOUT);
   assert.equal(options.overwrite, false);
   assert.equal(options.public_id, 'saturn/audio/' + song._id + '-' + checksum(wav));
@@ -414,9 +418,9 @@ test('Cloudinary SDK signs a bounded video upload without sending credentials or
     const sink = new Writable({
       write(chunk, encoding, next) { chunks.push(chunk); next(); },
       final(done) {
-        const result = { asset_id: randomUUID(), resource_type: 'video', type: 'upload', format: 'wav',
+        const result = { asset_id: randomUUID(), resource_type: 'video', type: 'authenticated', version: 1, audio: { codec: 'pcm_s16le' }, format: 'wav',
           bytes: data.length, duration: 1, public_id: expected.publicId,
-          secure_url: 'https://res.cloudinary.com/fixture/video/upload/v1/' + expected.publicId + '.wav' };
+          secure_url: 'https://res.cloudinary.com/fixture/video/authenticated/v1/' + expected.publicId + '.wav' };
         callback(Object.assign(Readable.from([Buffer.from(JSON.stringify(result))]), { statusCode: 200, headers: {} }));
         done();
       },
@@ -432,4 +436,58 @@ test('Cloudinary SDK signs a bounded video upload without sending credentials or
   const body = Buffer.concat(chunks);
   assert.ok(body.includes('name="signature"') && body.includes('name="api_key"'));
   assert.ok(body.includes(data) && !body.includes(config.apiSecret));
+});
+
+test('authenticated AAC origin is versioned, signed privately without analytics, and never downgraded', async () => {
+  const sdk = require('cloudinary').v2;
+  const fixture = id();
+  let item;
+  const adapter = cloudinary(config, {
+    url: sdk.url,
+    api: { resource: async (key, options) => {
+      assert.equal(options.type, 'authenticated');
+      return item;
+    } },
+  });
+  const meta = { deliveryType: 'authenticated', provider: 'cloudinary', bytes: 49527,
+    format: 'm4a', checksum: 'b'.repeat(64), duration: 3 };
+  const expected = adapter.identify(fixture, meta);
+  item = { public_id: expected.publicId, resource_type: 'video', type: 'authenticated',
+    version: 42, asset_id: randomUUID(), format: 'mp4', bytes: meta.bytes, duration: 3.018,
+    audio: { codec: 'aac' }, secure_url: 'https://res.cloudinary.com/fixture/video/authenticated/v42/' +
+      expected.publicId + '.mp4' };
+  const asset = await adapter.lookup(expected);
+  assert.equal(asset.format, 'mp4');
+  const origin = new URL(adapter.signedOrigin(fixture, asset));
+  assert.equal(origin.search, '');
+  assert.ok(origin.pathname.startsWith('/fixture/video/authenticated/s--'));
+  assert.ok(origin.pathname.endsWith('/v42/' + expected.publicId + '.mp4'));
+  assert.throws(() => adapter.signedOrigin(id(), asset));
+  assert.throws(() => adapter.signedOrigin(fixture, { ...asset, deliveryType: 'upload' }));
+  const original = item;
+  for (const invalid of [{ type: 'upload' }, { version: 43 }, { duration: undefined }, { video: { codec: 'h264' } },
+    { audio: undefined }, { audio: { codec: 'mp3' } }, { secure_url: item.secure_url + '?unexpected' }]) {
+    item = { ...original, ...invalid };
+    await assert.rejects(adapter.lookup(asset), /Unexpected media/);
+  }
+});
+
+test('historical public audio metadata uses its original lookup and deletion type only', async () => {
+  const key = 'saturn/audio/' + id() + '-' + checksum(wav);
+  const assetId = randomUUID();
+  const adapter = cloudinary(config, { api: {
+    async resource(publicId, options) {
+      assert.equal(options.type, 'upload');
+      return { public_id: publicId, asset_id: assetId, type: 'upload', resource_type: 'video',
+        duration: 1, bytes: wav.length, format: 'wav',
+        secure_url: 'https://res.cloudinary.com/fixture/video/upload/v1/' + key + '.wav' };
+    },
+    async delete_resources_by_asset_ids(ids, options) {
+      assert.deepEqual(ids, [assetId]);
+      assert.equal(options.type, 'upload');
+      return { deleted: { [assetId]: 'deleted' } };
+    },
+  } });
+  const legacy = await adapter.lookup({ publicId: key, assetId, duration: 1, bytes: wav.length, format: 'wav' });
+  await adapter.remove(legacy);
 });

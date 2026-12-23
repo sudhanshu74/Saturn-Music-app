@@ -6,6 +6,8 @@ const intent = new mongoose.Schema({
   provider: { type: String, enum: ['cloudinary', 'imagekit'], required: true },
   checksum: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
   bytes: { type: Number, required: true, min: 1 },
+  deliveryType: { type: String, enum: ['authenticated', 'upload'] },
+  version: { type: Number, min: 1, validate: Number.isSafeInteger },
   deletionAttempted: Boolean,
   format: String, duration: Number, width: Number, height: Number,
   publicId: String, assetId: String, path: String, fileId: String,

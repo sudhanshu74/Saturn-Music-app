@@ -5,6 +5,8 @@ const identifier = { type: String, required: true, trim: true, maxlength: 512 };
 const bytes = { type: Number, required: true, min: 1, validate: Number.isSafeInteger };
 const audioStorage = new mongoose.Schema({
   provider: { type: String, enum: ['cloudinary'], required: true },
+  deliveryType: { type: String, enum: ['authenticated', 'upload'] },
+  version: { type: Number, min: 1, validate: Number.isSafeInteger },
   publicId: identifier,
   duration: { type: Number, min: 1 },
   assetId: { type: String, maxlength: 512 },

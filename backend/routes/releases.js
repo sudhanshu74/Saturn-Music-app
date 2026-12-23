@@ -84,6 +84,8 @@ router.get('/:id/:kind', async (req, res) => {
   if (!['audio', 'cover'].includes(kind) || !mongoose.isObjectIdOrHexString(id)) return res.sendStatus(404);
   const field = kind + 'File';
   const song = await Song.findById(id).select(field + ' ' + kind + 'Storage').lean();
+  // A protected song can also retain its original GridFS file for rollback.
+  if (kind === 'audio' && song?.audioStorage?.deliveryType === 'authenticated') return res.sendStatus(404);
   if (runtime.redirect(res, song, kind)) return;
   await sendMedia(req, res, song?.[field]);
 });
@@ -93,7 +95,7 @@ router.delete('/:id', artistOnly, async (req, res) => {
   if (!mongoose.isObjectIdOrHexString(id)) return res.sendStatus(404);
   // Removing public access must still work if cloud configuration is unavailable.
   let providers;
-  try { providers = runtime.uploads(); } catch { providers = {}; }
+  try { providers = runtime.uploads({ cleanup: true }); } catch { providers = {}; }
   if (!await operations.unpublish(req.artist._id, id, providers)) {
     return res.status(404).json({ message: 'Release not found.' });
   }

@@ -189,7 +189,7 @@ function fixture() {
     remove: async asset => assets.delete(asset.publicId),
   };
   const env = { CLOUDINARY_CLOUD_NAME: cloudName, IMAGEKIT_URL_ENDPOINT: endpoint,
-    IMAGEKIT_CAPACITY_JSON: checkpoint(), SATURN_MEDIA_UPLOAD_MODE: 'cloud' };
+    IMAGEKIT_CAPACITY_JSON: checkpoint(), SATURN_MEDIA_UPLOAD_MODE: 'cloud', SATURN_PROTECTED_UPLOADS: 'true' };
   const uploads = runtime.createRuntime(env, { cloudinary: () => audio, imagekit: () => ({}) });
   const owner = id();
   const send = () => operations.upload(owner, track, {}, null, uploads());
@@ -378,4 +378,18 @@ test('a dual reference keeps local playback during shutdown and cannot delete th
   await operations.unpublish(owner, song._id, uploads());
   await request(app).get(song.audioUrl).expect(404);
   assert.ok(await mongoose.connection.db.collection('media.files').findOne({ _id: audioFile }));
+});
+
+test('cloud mode requires separate protected upload opt-in before any provider initialization', () => {
+  const config = { SATURN_MEDIA_UPLOAD_MODE: 'cloud', CLOUDINARY_CLOUD_NAME: cloudName, IMAGEKIT_URL_ENDPOINT: endpoint };
+  let calls = 0;
+  const uploads = runtime.createRuntime(config, {
+    cloudinary: () => { calls++; return { usage }; }, imagekit: () => ({}),
+  });
+  assert.throws(uploads, CapacityError);
+  assert.equal(calls, 0);
+  config.SATURN_PROTECTED_UPLOADS = 'true';
+  assert.ok(uploads().audio);
+  config.SATURN_PROTECTED_UPLOADS = 'false';
+  assert.throws(uploads, CapacityError);
 });

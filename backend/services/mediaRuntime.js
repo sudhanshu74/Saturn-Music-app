@@ -6,10 +6,10 @@ const imagekit = require('./imagekit');
 // the providers for usage. Runtime configuration changes require a restart.
 function createRuntime(env, factories = { cloudinary, imagekit }) {
   let providers;
-  return function uploads() {
+  return function uploads({ cleanup = false } = {}) {
     const mode = env.SATURN_MEDIA_UPLOAD_MODE ?? 'gridfs';
     if (mode === 'gridfs') return {};
-    if (mode !== 'cloud') throw new CapacityError();
+    if (mode !== 'cloud' || (!cleanup && env.SATURN_PROTECTED_UPLOADS !== 'true')) throw new CapacityError();
     if (!providers) {
       try {
         const cloudName = env.CLOUDINARY_CLOUD_NAME;
@@ -42,7 +42,8 @@ function destination(song, kind, env) {
   if (!asset || typeof asset.checksum !== 'string' || !/^[a-f0-9]{64}$/.test(asset.checksum) || !/^[a-f0-9]{24}$/.test(song._id)) return null;
   const name = song._id + '-' + asset.checksum;
   if (kind === 'audio') {
-    if (!validCloud(env.CLOUDINARY_CLOUD_NAME) || asset.provider !== 'cloudinary' ||
+    if ((asset.deliveryType !== undefined && asset.deliveryType !== 'upload') ||
+        !validCloud(env.CLOUDINARY_CLOUD_NAME) || asset.provider !== 'cloudinary' ||
         typeof asset.secureUrl !== 'string' || typeof asset.assetId !== 'string' || !asset.assetId.trim() ||
         asset.publicId !== 'saturn/audio/' + name ||
         !['mp3', 'wav', 'm4a', 'mp4'].includes(asset.format)) return null;
