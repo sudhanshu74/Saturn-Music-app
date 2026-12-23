@@ -25,10 +25,16 @@ function imagekit({ privateKey, urlEndpoint }, client) {
     return { ...meta, path: folder + '/' + id + '-' + meta.checksum + '.webp' };
   }
 
-  function verify(result, expected) {
+  function verify(result, expected, lookup = false) {
+    const canonical = endpoint + expected.path;
+    const modified = Date.parse(result?.updatedAt);
+    // File details may append this exact provider timestamp. Never persist
+    // the returned URL or accept arbitrary queries or transformations.
+    const timestamped = lookup && Number.isFinite(modified) &&
+      result.url === canonical + '?updatedAt=' + modified;
     validate(typeof result?.fileId === 'string' && result.fileId &&
       (!expected.fileId || expected.fileId === result.fileId) && result.filePath === expected.path &&
-      result.url === endpoint + expected.path && result.fileType === 'image' &&
+      (result.url === canonical || timestamped) && result.fileType === 'image' &&
       (!result.mime || result.mime === 'image/webp') && result.size === expected.bytes &&
       result.width === expected.width && result.height === expected.height);
     return { ...expected, fileId: result.fileId };
@@ -37,7 +43,7 @@ function imagekit({ privateKey, urlEndpoint }, client) {
   async function lookup(expected) {
     if (expected.fileId) {
       const file = await request(() => client.files.get(expected.fileId), true);
-      return file === null ? null : verify(file, expected);
+      return file === null ? null : verify(file, expected, true);
     }
     const name = expected.path.slice(folder.length + 1);
     validate(/^[a-f0-9]{24}-[a-f0-9]{64}\.webp$/.test(name));
@@ -45,7 +51,7 @@ function imagekit({ privateKey, urlEndpoint }, client) {
       path: folder + '/', searchQuery: 'name: "' + name + '"', limit: 2,
     }));
     validate(Array.isArray(files) && files.length <= 1);
-    return files.length ? verify(files[0], expected) : null;
+    return files.length ? verify(files[0], expected, true) : null;
   }
 
   async function upload(data, expected) {

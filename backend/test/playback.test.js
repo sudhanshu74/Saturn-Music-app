@@ -326,7 +326,8 @@ test('gateway requires fresh scoped capacity, exact origin and independent sessi
   await send('get', permission).expect(403);
   env.SATURN_PLAYBACK_STOP = 'false';
   const report = JSON.parse(env.SATURN_PLAYBACK_CAPACITY_JSON);
-  for (const change of [{ verifiedAt: new Date(0).toISOString() }, { cloud: 'other' },
+  for (const change of [{ renderBytes: undefined, localBytes: 10000000 },
+    { verifiedAt: new Date(0).toISOString() }, { cloud: 'other' },
     { noOverages: false }, { renderBytes: 0 }, { cloudBytes: 499 }]) {
     env.SATURN_PLAYBACK_CAPACITY_JSON = JSON.stringify({ ...report, ...change });
     await send('post').expect(403);

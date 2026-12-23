@@ -491,3 +491,53 @@ test('historical public audio metadata uses its original lookup and deletion typ
   const legacy = await adapter.lookup({ publicId: key, assetId, duration: 1, bytes: wav.length, format: 'wav' });
   await adapter.remove(legacy);
 });
+
+test('signed audio metadata and ambiguous video descriptors require matching audio-only lookup', async () => {
+  const sdk = require('cloudinary').v2;
+  const fixture = id();
+  const data = Buffer.from('synthetic audio fixture');
+  let upload, detail;
+  const adapter = cloudinary(config, {
+    url: sdk.url, uploader: { upload: async () => upload }, api: { resource: async () => detail },
+  });
+  const expected = adapter.identify(fixture, { provider: 'cloudinary', deliveryType: 'authenticated',
+    checksum: checksum(data), format: 'm4a', duration: 16, bytes: data.length });
+  const canonical = 'https://res.cloudinary.com/fixture/video/authenticated/v42/' + expected.publicId + '.mp4';
+  const asset = { ...expected, assetId: randomUUID(), version: 42, format: 'mp4', secureUrl: canonical };
+  const signed = adapter.signedOrigin(fixture, asset);
+  const base = { asset_id: asset.assetId, resource_type: 'video', type: 'authenticated',
+    public_id: asset.publicId, bytes: data.length, duration: 16.02, format: 'mp4', version: 42,
+    secure_url: signed, is_audio: true, width: 0, height: 0 };
+  upload = { ...base, audio: { codec: 'aac' }, video: {} };
+  const trusted = { ...base, has_audio: true, has_video: false, audio_codec: 'aac' };
+  detail = trusted;
+  const result = await adapter.upload(data, expected);
+  assert.equal(result.secureUrl, canonical);
+  detail = { ...trusted, is_audio: undefined };
+  assert.equal((await adapter.upload(data, expected)).assetId, asset.assetId);
+  assert.ok(!JSON.stringify(result).includes('s--'));
+  for (const invalid of [{ has_video: true }, { has_video: undefined }, { has_audio: false },
+    { asset_id: randomUUID() }, { version: 44 }, { audio_codec: 'mp3' }, { is_audio: false },
+    { secure_url: signed.replace('s--', 's--x') }]) {
+    detail = { ...trusted, ...invalid };
+    await assert.rejects(adapter.upload(data, expected), /Unexpected media/);
+  }
+  detail = trusted;
+  upload.video = { codec: 'h264' };
+  await assert.rejects(adapter.upload(data, expected), /Unexpected media/);
+});
+
+test('ImageKit lookup accepts only the exact provider modification timestamp', async () => {
+  const { providers, kit, send } = mocks();
+  const release = await send();
+  const { coverStorage } = await Song.findById(release._id).select('+coverStorage').lean();
+  const file = await kit.files.get(coverStorage.fileId);
+  const updatedAt = new Date().toISOString();
+  const url = file.url + '?updatedAt=' + Date.parse(updatedAt);
+  kit.files.get = async () => ({ ...file, updatedAt, url });
+  assert.equal((await providers.cover.lookup(coverStorage)).fileId, file.fileId);
+  for (const invalid of [url + '0', url + '&tr=w-1', 'https://example.test/' + url]) {
+    kit.files.get = async () => ({ ...file, updatedAt, url: invalid });
+    await assert.rejects(providers.cover.lookup(coverStorage), /Unexpected media/);
+  }
+});

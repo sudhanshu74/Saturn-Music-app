@@ -10,17 +10,23 @@ function requireSafe(ok) {
 
 // Operator attestation of reserved headroom after non-audio use and safety margins.
 // A dashboard reading never resets the durable counters.
-function available(env) {
+function available(env, req) {
   const data = JSON.parse(env.SATURN_PLAYBACK_CAPACITY_JSON);
   const verified = Date.parse(data.verifiedAt);
   const now = Date.now();
   const downstream = Number(env.SATURN_PLAYBACK_BYTES);
   const origin = Number(env.SATURN_PLAYBACK_ORIGIN_BYTES);
+  // A loopback-only development listener does not use Render egress. Never
+  // accept a client-supplied Host or forwarded address as proof of locality.
+  const local = env.NODE_ENV === 'development' && !env.RENDER &&
+    env.BACKEND_URL === 'http://localhost:5000' && req.socket.localAddress === '127.0.0.1' &&
+    req.socket.remoteAddress === '127.0.0.1' && req.socket.localPort === 5000;
+  const availableBytes = local ? data.localBytes : data.renderBytes;
   requireSafe(env.SATURN_PLAYBACK_ENABLED === 'true' && (env.SATURN_PLAYBACK_STOP ?? 'false') === 'false' &&
     data.noOverages === true && data.backend === env.BACKEND_URL && !!data.backend &&
     data.cloud === env.CLOUDINARY_CLOUD_NAME && !!data.cloud &&
     verified <= now && now - verified < 86400000 && new Date(verified).toISOString() === data.verifiedAt &&
-    Number.isSafeInteger(data.renderBytes) && data.renderBytes >= downstream && downstream > 0 &&
+    Number.isSafeInteger(availableBytes) && availableBytes >= downstream && downstream > 0 &&
     Number.isSafeInteger(data.cloudBytes) && data.cloudBytes >= origin && origin > 0);
 }
 
@@ -36,7 +42,7 @@ async function transfer(req, res, lease, env, fetchOrigin) {
   const monitor = setInterval(async () => {
     if (polling || signal.aborted) return;
     polling = true;
-    try { available(env); await lease.recheck(); }
+    try { available(env, req); await lease.recheck(); }
     catch { stop(); }
     finally { polling = false; }
   }, 1000);
@@ -51,7 +57,7 @@ async function transfer(req, res, lease, env, fetchOrigin) {
     const headers = { 'Content-Type': types[asset.format], 'Content-Length': String(size),
       'Accept-Ranges': 'bytes', ...(range && { 'Content-Range': contentRange }) };
     requireSafe(!res.destroyed);
-    available(env);
+    available(env, req);
     if (head) {
       res.status(status).set(headers).end();
       return;
@@ -72,7 +78,7 @@ async function transfer(req, res, lease, env, fetchOrigin) {
     let received = 0;
     for await (const bytes of upstream.body) {
       signal.throwIfAborted();
-      available(env);
+      available(env, req);
       if (!received) res.status(status).set(headers);
       received += bytes.byteLength;
       if (!lease.write(res, Buffer.from(bytes))) await once(res, 'drain', { signal });
@@ -103,7 +109,7 @@ module.exports = function gateway({ origins, env = process.env, redis,
   async function handle(req, res) {
     let streaming = false;
     try {
-      available(env);
+      available(env, req);
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization)?.[1];
       const proof = { token, songId: req.params.id, tab: req.headers['x-saturn-tab'] };
       if (req.method === 'POST') return res.json(await playback.issue(proof));
