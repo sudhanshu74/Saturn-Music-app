@@ -27,6 +27,11 @@ function createRuntime(env, factories = { cloudinary, imagekit }) {
   };
 }
 
+// Applies only to new admissions, never to lookup, recovery or delivery.
+function cloudMp3Only(env = process.env) {
+  return env.SATURN_MEDIA_UPLOAD_MODE === 'cloud';
+}
+
 function validCloud(name) {
   return typeof name === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(name);
 }
@@ -65,4 +70,4 @@ function redirect(res, song, kind, env = process.env) {
   return true;
 }
 
-module.exports = { createRuntime, uploads: createRuntime(process.env), destination, redirect };
+module.exports = { cloudMp3Only, createRuntime, uploads: createRuntime(process.env), destination, redirect };

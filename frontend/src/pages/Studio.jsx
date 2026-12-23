@@ -61,7 +61,7 @@ function usePreview(file) {
   return url;
 }
 
-function Upload({ onPublished, close }) {
+function Upload({ onPublished, close, mp3Only }) {
   const { user } = useContext(AuthContext);
   const { audio } = useAudio();
   const [sound, setSound] = useState();
@@ -74,6 +74,9 @@ function Upload({ onPublished, close }) {
   function choose(file, image = false) {
     if (!file || busy) return;
     setError('');
+    if (!image && mp3Only && !/\.mp3$/i.test(file.name)) {
+      return setError('Cloud uploads require an MP3 file under 2 MB.');
+    }
     if (image ? file.size > 100_000 : file.size >= 2_000_000) {
       return setError(image ? 'Choose cover art up to 100 KB.' : 'Choose audio smaller than 2 MB.');
     }
@@ -100,8 +103,8 @@ function Upload({ onPublished, close }) {
     <p>Publish a public release as <b>{user.username}</b>.</p>
     <form onSubmit={submit}>
       <fieldset disabled={busy}>
-        <FilePicker name="audio" file={sound} onSelect={file => choose(file)} accept=".mp3,.wav,.m4a"
-          label="Choose audio or drop it here" hint="MP3, WAV or M4A · Under 2 MB" />
+        <FilePicker name="audio" file={sound} onSelect={file => choose(file)} accept={mp3Only ? '.mp3' : '.mp3,.wav,.m4a'}
+          label="Choose audio or drop it here" hint={mp3Only ? 'MP3 only · Under 2 MB' : 'MP3, WAV or M4A · Under 2 MB'} />
         {audioUrl && <audio controls src={audioUrl} onPlay={() => audio.pause()} preload="metadata" />}
         <FilePicker name="cover" file={cover} cover={imageUrl} onSelect={file => choose(file, true)} accept=".png,.jpg,.jpeg,.webp"
           label="Add cover art (optional)" hint="JPG, PNG or WebP · Up to 100 KB" />
@@ -126,6 +129,7 @@ export default function Studio() {
   const { notify, syncReleases, setModal, unpublish } = useLibrary();
   const [songs, setSongs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [mp3Only, setMp3Only] = useState(true);
   const [upload, setUpload] = useState(false);
   const [error, setError] = useState('');
   const artist = user?.role === 'artist';
@@ -134,7 +138,9 @@ export default function Studio() {
     const ctrl = new AbortController();
     setLoading(true);
     setSongs([]);
-    api('/releases/mine', { signal: ctrl.signal }).then(setSongs)
+    api('/releases/mine', { signal: ctrl.signal,
+      onHeaders: headers => setMp3Only(headers.get('X-Saturn-Audio-Format') === 'mp3'),
+    }).then(setSongs)
       .catch(err => { if (!ctrl.signal.aborted) setError(err.message); })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
     return () => ctrl.abort();
@@ -165,6 +171,6 @@ export default function Studio() {
         <Tracks songs={songs} remove={remove} row /> :
         <Empty title="Your first release starts here" icon={Disc3}>Upload a track to share it on Home and in search.</Empty>}
     </Section>
-    {upload && <Upload onPublished={published} close={() => setUpload(false)} />}
+    {upload && <Upload mp3Only={mp3Only} onPublished={published} close={() => setUpload(false)} />}
   </>;
 }

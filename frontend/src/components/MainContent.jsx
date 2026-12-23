@@ -58,7 +58,7 @@ function Home() {
   // starting beyond the tracks already visible in Trending.
   const personalized = user && daily.length > 0;
   const originals = releases.filter(track => !track.preview);
-  const suggestions = personalized ? daily
+  const suggestions = user ? daily
     : unique([...chart.slice(homeRowSize), ...originals, ...chart.slice(0, homeRowSize)]);
   return <div className="saturn-home">
     <WelcomeBanner />

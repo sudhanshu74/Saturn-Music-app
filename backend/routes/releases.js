@@ -29,6 +29,7 @@ router.get('/', async (req, res) => {
   res.json(await releases(q));
 });
 router.get('/mine', artistOnly, async (req, res) => {
+  if (runtime.cloudMp3Only()) res.set('X-Saturn-Audio-Format', 'mp3');
   res.json(await Song.find({ owner: req.artist._id }).select(publicFields).sort(latest));
 });
 
@@ -53,6 +54,9 @@ router.post('/', artistOnly, uploadLimit, async (req, res) => {
     if (audio?.size >= AUDIO_LIMIT) return res.status(413).json({ message: 'Audio must be smaller than 2 MB.' });
     if (cover?.size > COVER_MAX) return res.status(413).json({ message: 'Cover art must be at most 100 KB.' });
     const metadata = await inspectAudio(audio).catch(() => null);
+    if (runtime.cloudMp3Only() && metadata?.mime !== 'audio/mpeg') {
+      return res.status(400).json({ message: 'Cloud uploads require a playable MP3 file under 2 MB.' });
+    }
     if (!metadata) return res.status(400).json({ message: 'Choose a playable MP3, PCM WAV or AAC M4A file.' });
     let image;
     if (cover) {

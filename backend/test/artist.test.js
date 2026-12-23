@@ -16,6 +16,8 @@ const app = require('../app');
 const mail = require('../services/emailService');
 const music = require('../services/musicService');
 const User = require('../models/User');
+const Snapshot = require('../models/DailyMix');
+const { createDailyMix, windowStart } = require('../services/dailyMix');
 let db, listener, artist, other;
 let latestEmail;
 mail.sendEmail = async (_, subject, body) => { latestEmail = body; };
@@ -169,8 +171,11 @@ test('chart, search and Daily Mix use live data, honoring listening history, cac
   }
   assert.deepEqual([...(await User.findById(artist.id)).recentArtists], [artistName]);
   const mix = await api.get('/api/songs/daily-mix').set('Authorization', artist.auth).expect(200);
-  assert.equal(mix.body[0].artist, artistName);
-  assert.equal(mix.body.length, 3);
+  assert.deepEqual(mix.body, initial.body);
+  const next = createDailyMix({ now: () => Date.now() + 6 * 3600_000 });
+  const following = await next(await User.findById(artist.id));
+  assert.equal(following.songs[0].artist, artistName);
+  assert.equal(following.songs.length, 3);
   const again = await api.get('/api/songs/daily-mix').set('Authorization', artist.auth);
   assert.deepEqual(mix.body, again.body);
   assert.equal(calls, 1);
@@ -186,4 +191,106 @@ test('iTunes outage still returns uploaded matches and unpublishing is immediate
   assert.equal(local.body[0]._id, item._id);
   await api.delete('/api/releases/' + item._id).set('Authorization', artist.auth).expect(204);
   await api.get('/api/songs/search?q=Offgrid').expect(503);
+});
+
+test('cloud admissions reject WAV disguised as MP3 and unsupported media before provider setup', async t => {
+  const runtime = require('../services/mediaRuntime');
+  const { CapacityError } = require('../services/mediaCapacity');
+  const setup = t.mock.method(runtime, 'uploads', () => { throw new CapacityError(); });
+  const previous = process.env.SATURN_MEDIA_UPLOAD_MODE;
+  t.after(() => {
+    if (previous == null) delete process.env.SATURN_MEDIA_UPLOAD_MODE;
+    else process.env.SATURN_MEDIA_UPLOAD_MODE = previous;
+  });
+  process.env.SATURN_MEDIA_UPLOAD_MODE = 'cloud';
+  await request(app).get('/api/releases/mine').set('Authorization', artist.auth)
+    .expect('X-Saturn-Audio-Format', 'mp3').expect(200);
+  const send = (bytes, name) => request(app).post('/api/releases').set('Authorization', artist.auth)
+    .field('title', 'Fixture').attach('audio', bytes, name);
+  for (const [bytes, name] of [[audio, 'test.mp3'], [audio, 'test.wav'], [Buffer.alloc(100), 'test.m4a']]) {
+    const result = await send(bytes, name).expect(400);
+    assert.match(result.body.message, /MP3/);
+  }
+  assert.equal(setup.mock.callCount(), 0);
+  const frame = Buffer.alloc(417);
+  frame.writeUInt32BE(0xfffb9000); // MPEG-1 Layer III, 128 kbps, 44.1 kHz
+  await send(Buffer.concat(Array(40).fill(frame)), 'test.mp3').expect(503);
+  assert.equal(setup.mock.callCount(), 1);
+});
+
+test('IST windows change at midnight, 06, noon and 18 across the year boundary', () => {
+  for (const hour of ['00', '06', '12', '18']) {
+    const start = Date.parse('2027-01-01T' + hour + ':00:00+05:30');
+    assert.equal(windowStart(start - 1), start - 21600000);
+    assert.equal(windowStart(start), start);
+    assert.equal(windowStart(start + 21599999), start);
+  }
+});
+
+function fakeRedis() {
+  const values = new Map();
+  return {
+    isReady: true, values,
+    withAbortSignal() { return this; },
+    async get(key) { return values.get(key) || null; },
+    async setEx(key, ttl, value) {
+      this.ttl = ttl;
+      values.set(key, value);
+    },
+  };
+}
+
+test('concurrent readers converge on one durable order across instances, outage and restart', async () => {
+  const cache = fakeRedis();
+  const account = { id: String(new mongoose.Types.ObjectId()) };
+  let time = windowStart(Date.now()) + 21600000;
+  const now = () => time;
+  let calls = 0;
+  const generate = async () => ({ songs: [mockTrack(String(++calls), 'Choice')], partial: false });
+  const a = createDailyMix({ cache, generate, now });
+  const b = createDailyMix({ cache, generate, now });
+  const results = await Promise.all(Array.from({ length: 24 }, (_, n) => (n % 2 ? a : b)(account)));
+  for (const result of results) assert.deepEqual(result, results[0]);
+  assert.ok(calls <= 2);
+  const id = account.id + ':' + time;
+  const saved = await Snapshot.findById(id).lean();
+  assert.deepEqual(saved.items, results[0].songs);
+  assert.equal(saved.expiresAt.getTime(), time + 21600000);
+  assert.ok((await Snapshot.collection.indexes()).some(i => i.key.expiresAt && i.expireAfterSeconds === 0));
+  assert.equal(cache.ttl, 21600);
+  const broken = { isReady: true, withAbortSignal() { throw Error('disconnected'); } };
+  const restart = createDailyMix({ cache: broken, now, generate: assert.fail });
+  assert.deepEqual(await restart(account), results[0]);
+  cache.values.clear();
+  assert.deepEqual(await a(account), results[0]);
+  assert.equal(cache.values.size, 1);
+  const otherUser = await b({ id: String(new mongoose.Types.ObjectId()) });
+  assert.notDeepEqual(otherUser, results[0]);
+  time += 21600000;
+  assert.notDeepEqual(await createDailyMix({ cache: broken, generate, now })(account), results[0]);
+});
+
+test('Redis hits recheck local ownership, verified artist status and deletion without reordering', async t => {
+  const Song = require('../models/Song');
+  const local = await Song.create({ owner: other.id, artist: 'Other', title: 'Private',
+    audioUrl: '/audio', coverUrl: '/cover' });
+  const cache = fakeRedis();
+  const account = { id: String(new mongoose.Types.ObjectId()) };
+  const external = [mockTrack('78', 'First'), mockTrack('79', 'Last')];
+  const mix = createDailyMix({ cache, now: () => windowStart(Date.now()) + 21600000,
+    generate: async () => ({ songs: [external[0], local, external[1]], partial: false }) });
+  const initial = await mix(account);
+  assert.equal(initial.songs.length, 3);
+  assert.equal(initial.songs[1].owner, undefined);
+  assert.deepEqual(JSON.parse([...cache.values.values()][0]).items[1], { _id: String(local.id) });
+  t.mock.method(Snapshot, 'findById', () => assert.fail('unexpected Mongo snapshot lookup'));
+  await User.updateOne({ _id: other.id }, { role: 'user' });
+  assert.deepEqual((await mix(account)).songs, external);
+  await User.updateOne({ _id: other.id }, { role: 'artist' });
+  await Song.updateOne({ _id: local.id }, { $unset: { owner: 1 } });
+  assert.deepEqual((await mix(account)).songs, external);
+  await Song.updateOne({ _id: local.id }, { owner: other.id });
+  assert.equal((await mix(account)).songs.length, 3);
+  await local.deleteOne();
+  assert.deepEqual((await mix(account)).songs, external);
 });

@@ -24,7 +24,6 @@ export function AudioProvider({ children }) {
   const [repeat, setRepeat] = useState(false);
   const [error, setError] = useState('');
   const [recent, setRecent] = useState([]);
-  const [mixRevision, setMixRevision] = useState(0);
   const current = useRef(null);
   const logged = useRef(false);
   const key = 'saturn_recent_' + (user?.id || 'guest');
@@ -108,7 +107,7 @@ export function AudioProvider({ children }) {
       logged.current = true;
       remember([track, ...recent.filter(s => s._id !== track._id)].slice(0, 40));
       if (user) api('/songs/log-play', { method: 'POST', body: { artist: track.artist } })
-        .then(() => setMixRevision(n => n + 1)).catch(() => {});
+        .catch(() => {});
     };
     const handlers = {
       playing: started, error: fail, waiting: () => setBuffering(true),
@@ -122,6 +121,6 @@ export function AudioProvider({ children }) {
 
   return <AudioContext.Provider value={{
     audio, song, queue, queueSource, playing, buffering, shuffle, setShuffle, repeat, setRepeat,
-    play, toggle, choose, skip, recent, forget, error, setError, prime, mixRevision,
+    play, toggle, choose, skip, recent, forget, error, setError, prime,
   }}>{children}</AudioContext.Provider>;
 }

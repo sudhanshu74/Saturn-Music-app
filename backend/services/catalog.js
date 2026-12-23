@@ -26,7 +26,7 @@ async function cached(name, seconds, get) {
   const work = (async () => {
     if (redis?.isReady) {
       try {
-        const data = await redis.get(key);
+        const data = await redis.withAbortSignal(AbortSignal.timeout(1000)).get(key);
         if (data) return JSON.parse(data);
       } catch { /* Fall through to the provider if Redis is unavailable. */ }
     }
@@ -55,12 +55,11 @@ function unique(tracks) {
   return [...index.values()];
 }
 
-// Keep the daily order reproducible. Refresh the personalized portion on a change in listening history.
-async function dailyMix(user) {
-  const day = new Date().toISOString().slice(0, 10);
+// Rank once at the first authenticated request in each IST window.
+async function buildMix(user, windowId) {
   const artists = user.recentArtists.slice(-2).reverse();
-  const seed = day + ':' + user.id;
-  const key = 'mix:' + hash(JSON.stringify([seed, artists]));
+  const seed = windowId + ':' + user.id;
+  const key = 'mix:' + hash(JSON.stringify(artists));
   const preferred = artists.length ? Song.find({ owner: { $exists: true }, artist: { $in: artists } })
     .select(publicFields).sort(latest).limit(12).lean() : [];
   const personalized = artists.length ? cached(key, 86400, async () => {
@@ -76,4 +75,4 @@ async function dailyMix(user) {
   const discovery = shuffle(unique([...fresh, ...(chart || [])]));
   return { songs: unique([...favorites, ...discovery]).slice(0, 20), partial: !chart || !personal };
 }
-module.exports = { releases, previews, charts, dailyMix, unique, latest, publicFields };
+module.exports = { releases, previews, charts, buildMix, unique, latest, publicFields };

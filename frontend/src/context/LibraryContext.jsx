@@ -10,10 +10,11 @@ export const useLibrary = () => useContext(LibraryContext);
 
 export function LibraryProvider({ children }) {
   const { user } = useContext(AuthContext);
-  const { forget, error, setError, prime, song, mixRevision } = useAudio();
+  const { forget, error, setError, prime, song } = useAudio();
   const [lists, setLists] = useState([]);
   const [releases, setReleases] = useState([]);
   const [chart, setChart] = useState([]);
+  const [mixWindow, setMixWindow] = useState(0);
   const [daily, setDaily] = useState([]);
   const [chartError, setChartError] = useState('');
   const [dailyError, setDailyError] = useState('');
@@ -88,6 +89,23 @@ export function LibraryProvider({ children }) {
     return () => ctrl.abort();
   }, [user?.id]);
 
+  // Refresh open tabs at the next IST boundary. Existing focus and release
+  // refreshes also revalidate removals without generating a new mix.
+  useEffect(() => {
+    if (!user) return;
+    const span = 6 * 3600_000;
+    let timer;
+    function schedule() {
+      const delay = span - ((Date.now() + 330 * 60_000) % span);
+      timer = setTimeout(() => {
+        if (!document.hidden) setMixWindow(n => n + 1);
+        schedule();
+      }, delay);
+    }
+    schedule();
+    return () => clearTimeout(timer);
+  }, [user?.id]);
+
   useEffect(() => {
     if (!user) return;
     const ctrl = new AbortController();
@@ -96,10 +114,15 @@ export function LibraryProvider({ children }) {
       api('/songs/daily-mix', {
         signal: ctrl.signal,
         onPartial: () => setDailyError('Some recommendations are unavailable.'),
-      }).then(setDaily).catch(err => { if (!ctrl.signal.aborted) setDailyError(err.message); });
+      }).then(data => { if (!ctrl.signal.aborted) setDaily(data); }).catch(err => {
+        if (!ctrl.signal.aborted) {
+          setDaily([]);
+          setDailyError(err.message);
+        }
+      });
     }, 280);
     return () => { clearTimeout(timer); ctrl.abort(); };
-  }, [user?.id, mixRevision, releaseRevision, revision]);
+  }, [user?.id, mixWindow, releaseRevision, revision]);
 
   useEffect(() => {
     if (!song) prime(chart.length ? chart : releases.length ? releases : daily);

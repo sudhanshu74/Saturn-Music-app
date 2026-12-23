@@ -43,7 +43,7 @@ async function refresh(token, account) {
 }
 
 // Share a single refresh across concurrent requests. Browsers supply multipart boundaries.
-export async function api(path, { method = 'GET', body, signal, auth = true, onPartial } = {}) {
+export async function api(path, { method = 'GET', body, signal, auth = true, onPartial, onHeaders } = {}) {
   const token = auth && localStorage.getItem('saturn_token');
   const account = token && JSON.parse(localStorage.getItem('saturn_user'))?.id;
   const json = body && !(body instanceof FormData);
@@ -70,6 +70,7 @@ export async function api(path, { method = 'GET', body, signal, auth = true, onP
     if (err instanceof TypeError) throw new Error('Could not reach Saturn. Check your connection and try again.');
     throw err;
   }
+  if (res.ok) onHeaders?.(res.headers);
   if (res.ok && res.headers.get('X-Saturn-Catalog') === 'partial') onPartial?.();
   if (res.status === 204) return;
   const data = await res.json().catch(() => null);

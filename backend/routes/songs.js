@@ -2,7 +2,9 @@ const express = require('express');
 const router = express.Router();
 const User = require('../models/User');
 const { verifyToken } = require('../middleware/authMiddleware');
-const { releases, previews, charts, dailyMix, unique } = require('../services/catalog');
+const { releases, previews, charts, unique } = require('../services/catalog');
+
+const { dailyMix } = require('../services/dailyMix');
 
 function send(res, songs, partial = false) {
   if (partial) res.set('X-Saturn-Catalog', 'partial');
