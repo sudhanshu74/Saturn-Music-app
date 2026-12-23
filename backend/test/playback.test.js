@@ -207,3 +207,73 @@ test('account state loss during durable admission refuses the lease without refu
   await deny(api.reserve(p));
   assert.equal((await ledger().findOne({})).days[0].bytes, 100);
 });
+
+test('trusted meter reconciles downstream only, counts queued writes and settles once', async () => {
+  const p = await grant();
+  const lease = await api.reserve(p);
+  lease.beginOrigin();
+  const sink = { write() { return false; } };
+  assert.equal(lease.write(sink, Buffer.alloc(24)), false);
+  assert.throws(() => lease.write(sink, Buffer.alloc(77)));
+  await Promise.all([lease.finish(), lease.finish()]);
+  assert.throws(() => lease.write(sink, Buffer.alloc(1)));
+  const record = await ledger().findOne({});
+  assert.equal(record.days[0].bytes, 24);
+  assert.equal(record.days[0].origin, 100);
+  assert.equal(record.holds.length, 0);
+  const cancelled = await api.reserve(p);
+  await cancelled.finish();
+  assert.throws(() => cancelled.beginOrigin());
+  assert.equal((await ledger().findOne({})).days[0].origin, 100);
+  env.SATURN_PLAYBACK_ORIGIN_BYTES = '199';
+  await deny(api.reserve({ ...p, end: 1 }));
+});
+
+test('ambiguous and abandoned leases retain their full charges and expire without refunds', async () => {
+  env.SATURN_PLAYBACK_LEASE_SECONDS = '1';
+  const p = await grant();
+  const lost = await api.reserve(p);
+  await lost.release();
+  assert.throws(() => lost.finish());
+  const abandoned = await api.reserve(p);
+  time += 1100;
+  assert.equal(await abandoned.finish(), false);
+  const next = await api.reserve(p);
+  assert.notEqual(next.id, lost.id);
+  const record = await ledger().findOne({});
+  assert.equal(record.days[0].bytes, 300);
+  assert.equal(record.days[0].origin, 300);
+  assert.equal(record.holds.length, 1);
+});
+
+test('bounded tab generations share limits and session logout invalidates all tabs', async () => {
+  const a = { ...input, tab: '1'.repeat(32) }, b = { ...input, tab: '2'.repeat(32) };
+  await deny(api.issue(a));
+  env.SATURN_PLAYBACK_TABS = '2';
+  env.SATURN_PLAYBACK_BYTES_PER_MINUTE = '150';
+  Object.assign(a, await api.issue(a));
+  Object.assign(b, await api.issue(b));
+  await deny(api.issue({ ...input, tab: '3'.repeat(32) }));
+  await deny(api.reserve({ ...a, token: (await listener()).token }));
+  await deny(api.reserve({ ...a, permission: b.permission }));
+  await deny(api.reserve({ ...b, token: undefined }));
+  const active = await api.reserve(a);
+  await deny(api.reserve(b));
+  await api.reserve({ ...b, end: 49 });
+  await active.release();
+  await sessions.logout({ cookies: {}, get: () => 'Bearer ' + input.token },
+    { clearCookie() {}, json() {} });
+  await deny(api.renew(a));
+  await deny(api.renew(b));
+});
+
+test('independent settlement calls cannot debit the same hold twice', async () => {
+  const { settle } = require('../services/deliveryBudget');
+  await api.reserve(await grant());
+  const [hold] = (await ledger().findOne({})).holds;
+  const outcomes = await Promise.all([settle(time, hold, 18, 100), settle(time, hold, 18, 100)]);
+  assert.equal(outcomes.filter(Boolean).length, 1);
+  const [day] = (await ledger().findOne({})).days;
+  assert.equal(day.bytes, 18);
+  assert.equal(day.origin, 100);
+});

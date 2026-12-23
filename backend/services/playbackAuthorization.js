@@ -2,7 +2,7 @@ const { randomUUID } = require('node:crypto');
 const mongoose = require('mongoose');
 const sessions = require('./sessions');
 const Song = require('../models/Song');
-const charge = require('./deliveryBudget');
+const { charge, settle, DAY } = require('./deliveryBudget');
 
 // Compare the exact account snapshot before replacing it. No WATCH state on
 // the discovery client's shared socket. Expiry and write are one operation.
@@ -16,6 +16,18 @@ function check(ok) {
   if (!ok) throw new Error('Playback denied');
 }
 
+// A client may stop observing AbortSignal once the command is on the wire.
+// A late reply (including an applied CAS) must never authorize a transfer.
+function bounded(signal, command) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new Error('Redis deadline exceeded'));
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(command).then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 function settings(env) {
   check(env.SATURN_PLAYBACK_ENABLED === 'true' && (env.SATURN_PLAYBACK_STOP ?? 'false') === 'false');
   function number(name, fallback, max = Number.MAX_SAFE_INTEGER) {
@@ -24,7 +36,9 @@ function settings(env) {
     return Number(raw);
   }
   return {
-    bytes: number('BYTES', 0), requests: number('REQUESTS', 0),
+    bytes: number('BYTES', 0), origin: number('ORIGIN_BYTES', number('BYTES', 0)),
+    tabs: number('TABS', 1, 8), pending: number('MAX_PENDING', 512, 4096),
+    requests: number('REQUESTS', 0),
     ttl: number('TTL_SECONDS', 60, 3600) * 1000,
     lease: number('LEASE_SECONDS', 90, 3600) * 1000,
     streams: number('STREAMS', 2, 32),
@@ -62,7 +76,7 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
     const signal = AbortSignal.timeout(limits.timeout);
     const connection = client.withAbortSignal(signal);
     for (let retry = 0; retry < 5; retry++) {
-      const raw = await connection.get(key);
+      const raw = await bounded(signal, () => connection.get(key));
       const now = clock();
       const state = raw === null ? { grants: {}, leases: [], start: now, requests: 0, bytes: 0 } : JSON.parse(raw);
       check(state.start <= now);
@@ -72,17 +86,21 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
         if (grant.until <= now) delete state.grants[sid];
       }
       const result = change(state, now);
-      const saved = await connection.eval(CAS, { keys: [key], arguments: [raw ?? '', JSON.stringify(state), String(ttl)] });
+      const saved = await bounded(signal, () => connection.eval(CAS, {
+        keys: [key], arguments: [raw ?? '', JSON.stringify(state), String(ttl)],
+      }));
       if (saved === 1) return result;
       check(saved === 0);
     }
     check(false);
   }
 
-  async function run(action, { token, songId, permission, start, end, head = false }) {
+  async function run(action, { token, songId, permission, start, end, head = false, tab }) {
     const limits = settings(env);
     const jwt = sessions.read(token);
     check(jwt?.sid && typeof songId === 'string' && /^[a-f0-9]{24}$/.test(songId));
+    check(tab === undefined || (limits.tabs > 1 && typeof tab === 'string' && /^[a-f0-9]{32}$/.test(tab)));
+    const slot = tab === undefined ? jwt.sid : jwt.sid + ':' + tab;
     const user = await sessions.activeUser(jwt);
     check(user && ['user', 'artist', 'admin'].includes(user.role));
     const track = await recording(songId);
@@ -91,17 +109,19 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
     const expires = jwt.exp * 1000;
     const result = await update(key, limits, (state, now) => {
       check(now < expires && ++state.requests <= limits.perMinute);
-      const grant = state.grants[jwt.sid];
+      const grant = state.grants[slot];
       if (action !== 'issue') {
         check(grant && grant.id === permission && grant.track === songId && grant.identity === track.identity);
       }
       if (action !== 'reserve') {
         // Replacing this random generation invalidates the previous permission.
         // Existing transfers retain their leases until release or expiry.
-        check(grant || Object.keys(state.grants).length < 5); // existing five-device session cap
+        const keys = Object.keys(state.grants);
+        check(grant || (keys.length < 5 * limits.tabs &&
+          keys.filter(k => k.split(':')[0] === jwt.sid).length < limits.tabs));
         const id = randomUUID();
         const until = Math.min(now + limits.ttl, expires);
-        state.grants[jwt.sid] = { id, track: songId, identity: track.identity, until };
+        state.grants[slot] = { id, track: songId, identity: track.identity, until };
         return { permission: id, expiresAt: until };
       }
 
@@ -119,22 +139,51 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
     if (action === 'reserve') {
       // Deny on either store's failure. Redis holds expire automatically if
       // MongoDB refuses, or the gateway disappears before releasing the lease.
-      check(await charge(clock(), result.bytes, limits));
+      const now = clock();
+      // Provision for a full upstream response even if Range is ignored.
+      const hold = Object.freeze({ id: result.id, until: result.until, day: Math.floor(now / DAY),
+        bytes: result.bytes, origin: head ? 0 : track.size });
+      check(now < hold.until && await charge(now, hold, limits));
       // Admission may have waited behind another writer. Never return a lease
       // that was replaced or lost while the durable debit was being committed.
       const client = redis ?? require('../config/redis');
       check(client?.isReady);
-      const current = JSON.parse(await client.withAbortSignal(AbortSignal.timeout(limits.timeout)).get(key));
-      const active = current?.grants?.[jwt.sid];
+      const signal = AbortSignal.timeout(limits.timeout);
+      const current = JSON.parse(await bounded(signal, () => client.withAbortSignal(signal).get(key)));
+      const active = current?.grants?.[slot];
       check(active?.id === permission && active.until > clock() && clock() < result.until &&
         current.leases.some(lease => lease.id === result.id));
       settings(env);
+      // Server-only capability. No client-reported byte counts. Count writes
+      // before handoff (including queued data). Once origin I/O starts its
+      // full allowance stays charged unless independently proven otherwise.
+      let closed = false, opened = false, sent = 0;
+      result.beginOrigin = () => {
+        check(!opened && !closed && clock() < hold.until);
+        opened = true;
+      };
+      result.write = (destination, chunk) => {
+        check(opened && !closed && clock() < hold.until && Buffer.isBuffer(chunk) &&
+          chunk.length <= hold.bytes - sent);
+        sent += chunk.length;
+        return destination.write(chunk);
+      };
       result.release = async () => {
+        closed = true;
         try {
           await update(key, limits, state => {
             state.leases = state.leases.filter(item => item.id !== result.id);
           });
         } catch { throw new Error('Playback release unconfirmed'); }
+      };
+      let settlement;
+      result.finish = () => {
+        if (settlement) return settlement;
+        check(!closed);
+        closed = true;
+        settlement = settle(clock(), hold, sent, opened ? hold.origin : 0)
+          .finally(result.release);
+        return settlement;
       };
     }
     return result;

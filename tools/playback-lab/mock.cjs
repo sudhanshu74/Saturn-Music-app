@@ -21,15 +21,19 @@ function tone(size, frequency) {
   return b;
 }
 
-async function listen(handler) {
-  const server = http.createServer(handler);
+async function listen(handler, tls) {
+  const server = tls ? require('node:https').createServer(tls, handler) : http.createServer(handler);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  return { origin: 'http://127.0.0.1:' + server.address().port,
+  return { origin: (tls ? 'https' : 'http') + '://127.0.0.1:' + server.address().port,
     close() { server.close(); server.closeAllConnections(); } };
 }
 
-module.exports = async function mock() {
+module.exports = async function mock({ tls, samples } = {}) {
   const files = [null, tone(500000, 220), tone(1000000, 330), tone(1999998, 440), tone(2000000, 550)];
+  if (samples) {
+    for (const [key, sample] of Object.entries(samples)) files[key] = sample.data;
+  }
+  const cookies = new Map();
   const state = { sessions: new Map(), transfers: [], grants: 0, preflights: 0, leaks: 0,
     session() {
       const token = randomUUID();
@@ -64,6 +68,11 @@ module.exports = async function mock() {
     }
     if (req.method !== 'GET' || !session.grant || headers['x-playback'] !== session.grant ||
         session.track !== track || session.expiry <= Date.now()) return end(401);
+    return stream(req, res, track);
+  }, tls);
+  function stream(req, res, track) {
+    const headers = req.headers;
+    const end = status => res.writeHead(status).end();
     const file = files[track];
     const range = headers.range;
     const parts = /^bytes=(\d+)-(\d*)$/.exec(range);
@@ -81,9 +90,9 @@ module.exports = async function mock() {
       res.statusCode = 206;
       res.setHeader('Content-Range', 'bytes ' + start + '-' + last + '/' + file.length);
     }
-    const row = { track, start, last, sent: 0 };
+    const row = { track, start, last, sent: 0, range: !!range };
     state.transfers.push(row);
-    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Content-Type', samples?.[track]?.mime || 'audio/wav');
     res.setHeader('Content-Length', last - start + 1);
     res.flushHeaders();
     let timer;
@@ -101,9 +110,29 @@ module.exports = async function mock() {
       else res.once('drain', schedule);
     }
     write();
-  });
+  }
   const site = await listen((req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (tls && req.url === '/bind' && req.method === 'POST') {
+      const token = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+      if (!state.sessions.has(token) || req.headers.origin !== site.origin) return res.writeHead(403).end();
+      const sid = randomUUID();
+      cookies.set(sid, token);
+      res.setHeader('Set-Cookie', 'mock=' + sid + '; Path=/native/; Secure; HttpOnly; SameSite=Strict');
+      return res.writeHead(204).end();
+    }
+    const native = /^\/native\/([123])\/[a-f0-9-]+$/.exec(req.url);
+    if (tls && /^\/control\/[123]$/.test(req.url)) {
+      return stream(req, res, req.url.at(-1));
+    }
+    if (tls && native && req.method === 'GET') {
+      const sid = req.headers.cookie?.match(/(?:^|; )mock=([a-f0-9-]+)/)?.[1];
+      if (!state.sessions.has(cookies.get(sid))) {
+        state.denied = (state.denied || 0) + 1;
+        return res.writeHead(403).end();
+      }
+      return stream(req, res, native[1]);
+    }
     if (req.url === '/codec-control.wav') {
       // A separate short, unprotected test tone to detect unavailable decoders.
       res.setHeader('Content-Type', 'audio/wav');
@@ -118,7 +147,9 @@ module.exports = async function mock() {
       return res.end('const GATEWAY=' + JSON.stringify(gateway.origin) + ';\n' + readFileSync(join(__dirname, req.url)));
     }
     res.writeHead(404).end();
-  });
+  }, tls);
   return Object.assign(state, { origin: site.origin, gateway: gateway.origin,
     close() { site.close(); gateway.close(); } });
 };
+
+module.exports.tone = tone;

@@ -67,7 +67,7 @@ async function download(track, signal) {
       length += value.length;
     }
     if (length !== size) throw Error('incomplete');
-    return new Blob([bytes], { type: 'audio/wav' });
+    return new Blob([bytes], { type: res.headers.get('Content-Type') });
   }
   throw Error('expired');
 }
@@ -79,7 +79,8 @@ function play(transport, track) {
   const epoch = generation;
   const controller = new AbortController();
   const promise = (async () => {
-    if (mode === 'worker') audio.src = route(track);
+    if (mode === 'cookie') audio.src = '/native/' + track + '/' + crypto.randomUUID();
+    else if (mode === 'worker') audio.src = route(track);
     else {
       const data = await download(track, controller.signal);
       if (epoch !== generation) throw Error('superseded');
