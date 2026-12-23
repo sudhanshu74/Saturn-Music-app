@@ -277,3 +277,170 @@ test('independent settlement calls cannot debit the same hold twice', async () =
   assert.equal(day.bytes, 18);
   assert.equal(day.origin, 100);
 });
+
+function gatewayFixture(t, fetchOrigin) {
+  const express = require('express');
+  const origin = 'http://localhost:5173';
+  Object.assign(env, {
+    CLOUDINARY_CLOUD_NAME: 'fixture', CLOUDINARY_API_KEY: randomUUID(), CLOUDINARY_API_SECRET: randomUUID(),
+    BACKEND_URL: 'http://127.0.0.1', SATURN_PLAYBACK_ORIGIN_BYTES: '500',
+    SATURN_PLAYBACK_CAPACITY_JSON: JSON.stringify({ backend: 'http://127.0.0.1', cloud: 'fixture',
+      noOverages: true, renderBytes: 10000000, cloudBytes: 10000000, verifiedAt: new Date().toISOString() }),
+  });
+  const server = express();
+  const calls = [];
+  server.use('/api/playback', require('../routes/playback')({ origins: [origin], env, redis,
+    fetchOrigin: async (url, options) => {
+      calls.push({ url, options });
+      if (fetchOrigin) return fetchOrigin(options);
+      const range = options.headers.Range;
+      const [first,last] = range ? range.slice(6).split('-').map(Number) : [0,99];
+      const body = Buffer.from(Array.from({ length: last - first + 1 }, (_, i) => i + first));
+      return new Response(body, { status: range ? 206 : 200, headers: {
+        'Content-Length': String(body.length), 'Content-Type': 'video/mp4',
+        'Content-Range': 'bytes ' + first + '-' + last + '/100', Location: url, 'Set-Cookie': 'unsafe=1',
+      } });
+    } }));
+  const base = '/api/playback/' + input.songId;
+  const send = (method, permission, bearer = input.token) => {
+    const req = request(server)[method](base + (method === 'post' ? '/grant' : '/audio')).set('Origin', origin);
+    if (bearer) req.set('Authorization', 'Bearer ' + bearer);
+    if (permission) req.set('X-Playback', permission);
+    return req;
+  };
+  return { server, send, calls, issue: async () => (await send('post').expect(200)).body.permission };
+}
+
+test('gateway requires fresh scoped capacity, exact origin and independent session proof', async t => {
+  const { send, issue, calls } = gatewayFixture(t);
+  const permission = await issue();
+  await send('get', permission, null).set('Cookie', 'jwt_refresh=invalid').expect(403);
+  await send('get', permission, account.second).expect(403);
+  await send('get', permission).set('Origin', 'https://example.test').expect(403);
+  await send('get').expect(403);
+  await send('get', permission).query({ token: 'ignored' }).expect(403);
+  redis.isReady = false;
+  await send('get', permission).expect(403);
+  redis.isReady = true;
+  env.SATURN_PLAYBACK_STOP = 'true';
+  await send('get', permission).expect(403);
+  env.SATURN_PLAYBACK_STOP = 'false';
+  const report = JSON.parse(env.SATURN_PLAYBACK_CAPACITY_JSON);
+  for (const change of [{ verifiedAt: new Date(0).toISOString() }, { cloud: 'other' },
+    { noOverages: false }, { renderBytes: 0 }, { cloudBytes: 499 }]) {
+    env.SATURN_PLAYBACK_CAPACITY_JSON = JSON.stringify({ ...report, ...change });
+    await send('post').expect(403);
+  }
+  env.SATURN_PLAYBACK_ENABLED = 'false';
+  await send('get', permission).expect(404);
+  assert.equal(calls.length, 0);
+});
+
+test('gateway normalizes ranges, maps audio-only MP4, strips upstream headers and never redirects', async t => {
+  const { send, issue, calls } = gatewayFixture(t);
+  const permission = await issue();
+  for (const range of ['bytes=100-', 'bytes=-0', 'bytes=9-1', 'bytes=0-1,5-6', 'items=1-2']) {
+    await send('get', permission).set('Range', range).expect(416).expect('Content-Range', 'bytes */100');
+  }
+  await send('head', permission).expect(200).expect('Content-Length', '100');
+  assert.equal(calls.length, 0);
+  for (const [range, start, last] of [['bytes=0-1',0,1],['bytes=50-',50,99],['bytes=-5',95,99],
+    ['bytes=95-999',95,99], [null,0,99]]) {
+    const req = send('get', permission);
+    if (range) req.set('Range', range);
+    const result = await req.expect(range ? 206 : 200).expect('Content-Type', 'audio/mp4')
+      .expect('Cache-Control', 'private, no-store').expect('Content-Length', String(last - start + 1));
+    assert.doesNotMatch(JSON.stringify(result.headers), /s--|cloudinary|unsafe|location/i);
+    const { url, options } = calls.at(-1);
+    assert.match(url, /\/video\/authenticated\/s--/);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.Authorization, undefined);
+    if (range) assert.equal(options.headers.Range, 'bytes=' + start + '-' + last);
+  }
+  await send('get', permission).expect(403);
+  const [day] = (await ledger().findOne({})).days;
+  assert.equal(day.origin, 500);
+  assert.equal(day.bytes, 162);
+  assert.equal(day.requests, 6);
+  await request(app).get('/api/health').expect(200);
+});
+
+test('gateway keeps the overlapping UTC day and enforces downstream limits before origin I/O', async t => {
+  const { send, issue, calls } = gatewayFixture(t);
+  env.SATURN_PLAYBACK_BYTES = '100';
+  const p = await issue();
+  await send('get', p).expect(200);
+  await ledger().updateOne({}, { $inc: { 'days.0.day': -31 } });
+  await send('get', p).expect(403);
+  assert.equal(calls.length, 1);
+});
+
+test('gateway cancels invalid upstream responses, retaining origin debits', async t => {
+  const { send, issue, calls } = gatewayFixture(t, () => new Response(Buffer.alloc(100), {
+    headers: { 'Content-Type': 'video/mp4', 'Content-Length': '100' },
+  }));
+  await send('get', await issue()).set('Range','bytes=0-1').expect(502);
+  assert.ok(calls[0].options.signal.aborted);
+  const [day] = (await ledger().findOne({})).days;
+  assert.equal(day.origin, 100);
+  assert.equal(day.bytes, 0);
+});
+
+test('logout cancels an in-flight origin and rejects subsequent grants', async t => {
+  const { send, issue, calls } = gatewayFixture(t, async ({ signal }) => {
+    await User.updateOne({ _id: account._id }, { $set: { refreshTokens: [] } });
+    await require('node:timers/promises').setTimeout(4000, null, { signal });
+    throw Error('deadline');
+  });
+  const p = await issue();
+  await send('get', p).timeout(3000).expect(502);
+  assert.ok(calls[0].options.signal.aborted);
+  await send('post').expect(403);
+});
+
+test('emergency stop interrupts a pending upstream request without exposing the origin', async t => {
+  const { send, issue, calls } = gatewayFixture(t, async ({ signal }) => {
+    env.SATURN_PLAYBACK_STOP = 'true';
+    await require('node:timers/promises').setTimeout(4000, null, { signal });
+  });
+  const res = await send('get', await issue()).timeout(3000).expect(502);
+  assert.equal(res.text, '');
+  assert.equal(calls[0].options.signal.aborted, true);
+  await send('post').expect(403);
+});
+
+test('client cancellation aborts origin and settles only metered downstream writes', { timeout: 6000 }, async t => {
+  const http = require('node:http');
+  const { once } = require('node:events');
+  let cancelled;
+  const aborted = new Promise(resolve => { cancelled = resolve; });
+  const { issue, server } = gatewayFixture(t, async ({ signal }) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.alloc(8));
+      signal.addEventListener('abort', () => { controller.error(Error('aborted')); cancelled(); });
+    },
+  }), { headers: { 'Content-Type': 'video/mp4', 'Content-Length': '100' } }));
+  const listener = server.listen(0, '127.0.0.1');
+  t.after(() => { listener.close(); listener.closeAllConnections(); });
+  await once(listener, 'listening');
+  const req = http.get('http://127.0.0.1:' + listener.address().port + '/api/playback/' + input.songId + '/audio',
+    { headers: { Authorization: 'Bearer ' + input.token, Origin: 'http://localhost:5173', 'X-Playback': await issue() } });
+  const [res] = await once(req, 'response');
+  const [chunk] = await once(res, 'data');
+  req.destroy();
+  assert.equal(chunk.length, 8);
+  await aborted;
+  for (let i = 0; i < 100 && (await ledger().findOne({})).holds.length; i++) {
+    await require('node:timers/promises').setTimeout(10);
+  }
+  const record = await ledger().findOne({});
+  assert.equal(record.days[0].bytes, 8);
+  assert.equal(record.days[0].origin, 100);
+  assert.equal(record.holds.length, 0);
+});
+
+if (process.env.SATURN_BROWSER_TEST === '1') {
+  test('cross-site worker playback with bearer proof and no media cookies', async () => {
+    await require('../integration/browserPlayback.cjs')({ redis, song, account, env });
+  });
+}

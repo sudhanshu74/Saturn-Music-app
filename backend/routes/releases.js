@@ -85,7 +85,10 @@ router.get('/:id/:kind', async (req, res) => {
   const field = kind + 'File';
   const song = await Song.findById(id).select(field + ' ' + kind + 'Storage').lean();
   // A protected song can also retain its original GridFS file for rollback.
-  if (kind === 'audio' && song?.audioStorage?.deliveryType === 'authenticated') return res.sendStatus(404);
+  if (kind === 'audio' && song?.audioStorage?.deliveryType === 'authenticated') {
+    if (process.env.SATURN_PLAYBACK_ENABLED === 'true') res.set('X-Saturn-Protected', '1');
+    return res.set('Cache-Control', 'no-store').sendStatus(404);
+  }
   if (runtime.redirect(res, song, kind)) return;
   await sendMedia(req, res, song?.[field]);
 });

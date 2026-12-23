@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { api, mediaUrl } from '../utils/api';
+import { api } from '../utils/api';
+import { setSource, startPlayback, stopPlayback } from '../utils/protectedPlayback';
 import { storedTracks } from '../utils/music';
 import { AuthContext } from './AuthContext';
 
@@ -30,6 +31,7 @@ export function AudioProvider({ children }) {
 
   const clear = useCallback(() => {
     audio.pause();
+    stopPlayback();
     audio.removeAttribute('src');
     audio.load();
     current.current = null;
@@ -54,7 +56,7 @@ export function AudioProvider({ children }) {
     logged.current = false;
     setSong(track);
     setQueue(list?.length ? list : [track]);
-    audio.src = mediaUrl(track.audioUrl);
+    setSource(audio, track);
   }, [audio]);
   const prime = useCallback(list => {
     if (!current.current && list.length) load(list[0], list);
@@ -69,7 +71,7 @@ export function AudioProvider({ children }) {
   function resume() {
     if (!current.current) return;
     setError('');
-    audio.play().catch(err => { if (err.name !== 'AbortError') fail(); });
+    startPlayback(audio).catch(err => { if (err.name !== 'AbortError') fail(); });
   }
   function play(track, list, source = null) {
     if (!track) return;

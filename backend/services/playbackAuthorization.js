@@ -28,6 +28,19 @@ function bounded(signal, command) {
   });
 }
 
+class InvalidRange extends Error {
+  constructor(size) { super('Invalid range'); this.size = size; }
+}
+
+function bounds(range, size) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(range);
+  if (!match || !(match[1] || match[2])) throw new InvalidRange(size);
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  if (start > end) throw new InvalidRange(size);
+  return { start, end };
+}
+
 function settings(env) {
   check(env.SATURN_PLAYBACK_ENABLED === 'true' && (env.SATURN_PLAYBACK_STOP ?? 'false') === 'false');
   function number(name, fallback, max = Number.MAX_SAFE_INTEGER) {
@@ -57,7 +70,7 @@ async function recording(songId) {
       typeof asset.assetId === 'string' && asset.assetId.length > 0 && Number.isSafeInteger(asset.version) &&
       asset.version > 0 && /^[a-f0-9]{64}$/.test(asset.checksum) &&
       asset.publicId === 'saturn/audio/' + songId + '-' + asset.checksum);
-    return { identity: [asset.assetId, asset.version, asset.checksum].join(':'), size: asset.bytes };
+    return { asset, identity: [asset.assetId, asset.version, asset.checksum].join(':'), size: asset.bytes };
   }
   check(song.audioFile);
   const file = await mongoose.connection.db.collection('media.files')
@@ -68,7 +81,7 @@ async function recording(songId) {
 
 // Internal only. The bearer must be supplied independently of the permission.
 // Never trust a caller-supplied account, role, asset URL or byte count.
-function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
+function createPlayback({ redis, env = process.env, clock = Date.now, gateway = false } = {}) {
   async function update(key, limits, change) {
     const client = redis ?? require('../config/redis');
     check(client?.isReady);
@@ -95,7 +108,7 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
     check(false);
   }
 
-  async function run(action, { token, songId, permission, start, end, head = false, tab }) {
+  async function run(action, { token, songId, permission, start, end, head = false, tab, range }) {
     const limits = settings(env);
     const jwt = sessions.read(token);
     check(jwt?.sid && typeof songId === 'string' && /^[a-f0-9]{24}$/.test(songId));
@@ -105,6 +118,10 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
     check(user && ['user', 'artist', 'admin'].includes(user.role));
     const track = await recording(songId);
     check(Number.isSafeInteger(track.size) && track.size > 0);
+    if (gateway) {
+      check(track.asset && track.size < 2000000);
+      limits.gateway = true;
+    }
     const key = 'saturn:playback:v1:' + jwt.id;
     const expires = jwt.exp * 1000;
     const result = await update(key, limits, (state, now) => {
@@ -125,6 +142,7 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
         return { permission: id, expiresAt: until };
       }
 
+      if (range !== undefined) ({ start, end } = bounds(range, track.size));
       const first = start ?? 0, last = end ?? track.size - 1;
       check(typeof head === 'boolean' && Number.isSafeInteger(first) && Number.isSafeInteger(last) &&
         first >= 0 && last >= first && last < track.size);
@@ -142,7 +160,7 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
       const now = clock();
       // Provision for a full upstream response even if Range is ignored.
       const hold = Object.freeze({ id: result.id, until: result.until, day: Math.floor(now / DAY),
-        bytes: result.bytes, origin: head ? 0 : track.size });
+        ...(gateway && { account: jwt.id }), bytes: result.bytes, origin: head ? 0 : track.size });
       check(now < hold.until && await charge(now, hold, limits));
       // Admission may have waited behind another writer. Never return a lease
       // that was replaced or lost while the durable debit was being committed.
@@ -154,6 +172,22 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
       check(active?.id === permission && active.until > clock() && clock() < result.until &&
         current.leases.some(lease => lease.id === result.id));
       settings(env);
+      if (gateway) {
+        result.asset = track.asset;
+        result.recheck = async () => {
+          settings(env);
+          check(client.isReady && clock() < result.until);
+          const deadline = AbortSignal.timeout(limits.timeout);
+          const [raw, live, latest] = await bounded(deadline, () => Promise.all([
+            client.withAbortSignal(deadline).get(key), sessions.activeUser(jwt), recording(songId),
+          ]));
+          const state = JSON.parse(raw);
+          check(live?.role === user.role && latest.identity === track.identity &&
+            state?.grants?.[slot]?.id === permission && state.grants[slot].until > clock() &&
+            state.leases.some(item => item.id === result.id && item.until > clock()));
+        };
+        result.until = Math.min(result.until, active.until);
+      }
       // Server-only capability. No client-reported byte counts. Count writes
       // before handoff (including queued data). Once origin I/O starts its
       // full allowance stays charged unless independently proven otherwise.
@@ -191,9 +225,10 @@ function createPlayback({ redis, env = process.env, clock = Date.now } = {}) {
 
   const guarded = action => async input => {
     try { return await run(action, input); }
-    catch { throw new Error('Playback denied'); }
+    catch (err) { if (err instanceof InvalidRange) throw err; throw new Error('Playback denied'); }
   };
   return { issue: guarded('issue'), renew: guarded('renew'), reserve: guarded('reserve') };
 }
 
 module.exports = createPlayback;
+module.exports.InvalidRange = InvalidRange;

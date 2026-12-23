@@ -2,21 +2,25 @@ const mongoose = require('mongoose');
 
 const DAY = 86_400_000;
 
-// One shared, majority-acknowledged document. Count today plus the preceding
-// 30 UTC days so that a partial first day cannot undercount rolling usage.
+// One shared, majority-acknowledged document with bounded UTC buckets.
 // Reserve the entire permitted response. Never refund an uncertain transfer.
 async function charge(now, transfer, limits) {
   const { bytes, id, until, origin } = transfer;
   const day = Math.floor(now / DAY);
+  // Include the partially overlapping first UTC day for the HTTP gateway.
+  const oldest = day - (limits.gateway ? 31 : 30);
   const ledger = mongoose.connection.db.collection('media_delivery');
   const result = await ledger.findOneAndUpdate({ _id: 'protected' }, [
     { $set: {
       holds: { $filter: { input: { $ifNull: ['$holds', []] }, as: 'h', cond: { $gt: ['$$h.until', now] } } },
       days: { $filter: {
-      input: { $ifNull: ['$days', []] }, as: 'd', cond: { $gte: ['$$d.day', day - 30] },
+      input: { $ifNull: ['$days', []] }, as: 'd', cond: { $gte: ['$$d.day', oldest] },
     } } } },
     { $set: { admitted: { $and: [
       { $lt: [{ $size: '$holds' }, limits.pending] },
+      // Retain a second concurrency fence if Redis evicts an active account.
+      ...(limits.gateway ? [{ $lt: [{ $size: { $filter: { input: '$holds', as: 'h',
+        cond: { $eq: ['$$h.account', transfer.account] } } } }, limits.streams] }] : []),
       { $lte: [{ $sum: { $map: { input: '$days', as: 'd', in: { $ifNull: ['$$d.origin', '$$d.bytes'] } } } },
         limits.origin - origin] },
       { $lt: [{ $sum: '$days.requests' }, limits.requests] },
@@ -24,7 +28,7 @@ async function charge(now, transfer, limits) {
       { $lte: [{ $max: '$days.day' }, day] },
     ] } } },
     { $set: {
-      holds: { $cond: ['$admitted', { $concatArrays: ['$holds', [{ id, until, day, bytes, origin }]] }, '$holds'] },
+      holds: { $cond: ['$admitted', { $concatArrays: ['$holds', [{ id, until, day, bytes, origin, ...(limits.gateway && { account: transfer.account }) }]] }, '$holds'] },
       days: { $cond: ['$admitted', {
       $cond: [
         { $in: [day, '$days.day'] },

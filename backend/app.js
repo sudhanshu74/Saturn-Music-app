@@ -7,7 +7,7 @@ app.set('trust proxy', 1);
 app.disable('x-powered-by');
 const origins = [process.env.FRONTEND_URL, ...(process.env.EXTRA_FRONTEND_ORIGINS || '').split(',')]
   .map(origin => origin?.trim().replace(/\/+$/, '')).filter(Boolean);
-app.use(cors({ origin: origins, credentials: true, exposedHeaders: ['X-Saturn-Catalog'] }));
+app.use(cors({ origin: origins, credentials: true, exposedHeaders: ['X-Saturn-Catalog', 'X-Saturn-Protected', 'Content-Range', 'Accept-Ranges'] }));
 app.use(express.json());
 app.use(cookieParser());
 app.get('/api/health', (req, res) => {
@@ -24,6 +24,7 @@ app.use('/api/auth', (req, res, next) => {
   }
   next();
 }, require('./routes/auth'));
+app.use('/api/playback', require('./routes/playback')({ origins }));
 app.use('/api/songs', require('./routes/songs'));
 app.use('/api/playlists', require('./routes/playlists'));
 app.use('/api/releases', require('./routes/releases'));
