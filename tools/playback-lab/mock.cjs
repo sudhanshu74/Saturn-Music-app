@@ -70,47 +70,7 @@ module.exports = async function mock({ tls, samples } = {}) {
         session.track !== track || session.expiry <= Date.now()) return end(401);
     return stream(req, res, track);
   }, tls);
-  function stream(req, res, track) {
-    const headers = req.headers;
-    const end = status => res.writeHead(status).end();
-    const file = files[track];
-    const range = headers.range;
-    const parts = /^bytes=(\d+)-(\d*)$/.exec(range);
-    let start = 0, last = file.length - 1;
-    res.setHeader('Accept-Ranges', 'bytes');
-    if (range) {
-      if (parts) {
-        start = Number(parts[1]);
-        if (parts[2]) last = Math.min(last, Number(parts[2]));
-      }
-      if (!parts || start > last) {
-        res.setHeader('Content-Range', 'bytes */' + file.length);
-        return end(416);
-      }
-      res.statusCode = 206;
-      res.setHeader('Content-Range', 'bytes ' + start + '-' + last + '/' + file.length);
-    }
-    const row = { track, start, last, sent: 0, range: !!range };
-    state.transfers.push(row);
-    res.setHeader('Content-Type', samples?.[track]?.mime || 'audio/wav');
-    res.setHeader('Content-Length', last - start + 1);
-    res.flushHeaders();
-    let timer;
-    res.on('close', () => { clearTimeout(timer); row.closed = true; });
-    function write() {
-      if (res.destroyed) return;
-      if (state.interrupt && row.sent) { state.interrupt = false; return res.destroy(); }
-      const chunk = file.subarray(start, Math.min(last + 1, start + 16384));
-      start += chunk.length;
-      row.sent += chunk.length;
-      const ready = res.write(chunk);
-      if (start > last) return res.end();
-      const schedule = () => { timer = setTimeout(write, 20); };
-      if (ready) schedule();
-      else res.once('drain', schedule);
-    }
-    write();
-  }
+  const stream = streamer(state, files, samples);
   const site = await listen((req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (tls && req.url === '/bind' && req.method === 'POST') {
@@ -153,3 +113,48 @@ module.exports = async function mock({ tls, samples } = {}) {
 };
 
 module.exports.tone = tone;
+
+function streamer(state, files, samples) {
+  return function stream(req, res, track) {
+    const headers = req.headers;
+    const end = status => res.writeHead(status).end();
+    const file = files[track];
+    const range = headers.range;
+    const parts = /^bytes=(\d+)-(\d*)$/.exec(range);
+    let start = 0, last = file.length - 1;
+    res.setHeader('Accept-Ranges', 'bytes');
+    if (range) {
+      if (parts) {
+        start = Number(parts[1]);
+        if (parts[2]) last = Math.min(last, Number(parts[2]));
+      }
+      if (!parts || start > last) {
+        res.setHeader('Content-Range', 'bytes */' + file.length);
+        return end(416);
+      }
+      res.statusCode = 206;
+      res.setHeader('Content-Range', 'bytes ' + start + '-' + last + '/' + file.length);
+    }
+    const row = { track, start, last, sent: 0, range: !!range };
+    state.transfers.push(row);
+    res.setHeader('Content-Type', samples?.[track]?.mime || 'audio/wav');
+    res.setHeader('Content-Length', last - start + 1);
+    res.flushHeaders();
+    let timer;
+    res.on('close', () => { clearTimeout(timer); row.closed = true; });
+    function write() {
+      if (res.destroyed) return;
+      if (state.interrupt && row.sent) { state.interrupt = false; return res.destroy(); }
+      const chunk = file.subarray(start, Math.min(last + 1, start + 16384));
+      start += chunk.length;
+      row.sent += chunk.length;
+      const ready = res.write(chunk);
+      if (start > last) return res.end();
+      const schedule = () => { timer = setTimeout(write, 20); };
+      if (ready) schedule();
+      else res.once('drain', schedule);
+    }
+    write();
+  };
+}
+module.exports.streamer = streamer;

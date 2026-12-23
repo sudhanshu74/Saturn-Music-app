@@ -1,8 +1,13 @@
 # Windows PowerShell 5.1, Windows Media Foundation and Git for Windows.
+param([string]$MobileIP)
 $ErrorActionPreference='Stop'
 $dir=Join-Path $env:TEMP ('saturn-236-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $dir | Out-Null
+if ($MobileIP) {
+    node ./tools/playback-lab/certificate.cjs $dir $MobileIP
+} else {
 & "$env:ProgramFiles\Git\usr\bin\openssl.exe" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$dir\key.pem" -out "$dir\cert.pem"
+}
 if ($LASTEXITCODE -ne 0) { throw 'TLS generation failed' }
 node -e "const fs=require('fs');for(const ext of ['mp3','m4a']) fs.writeFileSync(require('path').join(process.argv[1],ext+'.wav'),require('./tools/playback-lab/mock.cjs').tone(1411244,ext==='mp3'?220:330))" $dir
 if ($LASTEXITCODE -ne 0) { throw 'Synthesis failed' }

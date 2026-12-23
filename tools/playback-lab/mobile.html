@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Saturn · Phone lab</title>
+<style>
+body{background:#110e1b;color:#faf7ff;font:16px system-ui;margin:1rem auto;padding:0 12px;max-width:38rem}
+h1{font-size:1.35rem}section{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:10px 0}
+button,input,select,textarea{font:inherit;background:#302745;color:inherit;border:1px solid #655481;border-radius:9px;min-height:44px;min-width:0;padding:4px}
+button:active,#play{background:#caabff;color:#130d22}button:disabled{opacity:.5}
+audio,textarea{width:100%;box-sizing:border-box}textarea{font:13px monospace;height:13rem}
+output{display:block;color:#d3c0ff;overflow-wrap:anywhere}fieldset{border:0;padding:0;min-width:0}
+</style>
+<h1>Saturn · Safari lab</h1>
+Synthetic tones only · Start at low volume
+<section><input type="password" placeholder="Laptop code" aria-label="Pairing code" autocomplete="off" id="code"><button id="pair">Pair tab</button></section>
+<output id="status" aria-live="polite">Waiting for pairing</output>
+<fieldset disabled id="panel">
+<section>
+<select id="mode" aria-label="Transport"><option value="control">Plain HTTPS</option><option value="worker">Worker</option><option value="native">Cookie</option><option value="blob">Blob</option></select>
+<select id="track" aria-label="Track"><option value="1">MP3 · 220 Hz</option><option value="2">AAC/M4A · 330 Hz</option><option value="3">WAV · 440 Hz</option></select>
+<button id="play">Play fresh</button><button id="pause">Pause / resume</button>
+<button id="back">−3 seconds</button><button id="forward">+3 seconds</button>
+<button id="prev">Previous</button><button id="next">Next</button>
+</section>
+<audio controls preload="none"></audio>
+<section>
+<button id="expire">Expire + probe</button><button id="renew">Renew + probe</button>
+<button id="copy">Test copied URL</button><button id="probe">Check access</button>
+<button id="logout">Logout + probe</button><button id="stats">Refresh HTTP</button>
+</section></fieldset>
+<output id="bytes"></output>
+<section><button id="export">Copy report</button><button id="clear">Clear event log</button></section>
+<textarea id="log" readonly aria-label="Diagnostic report"></textarea>
+<script src="/mobile.js"></script></html>
