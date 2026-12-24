@@ -33,3 +33,15 @@ test('the configured storefront is used by both Apple endpoints and unavailable 
   assert.equal(songs[0].duration, 28);
   assert.equal(songs[0]._id, '44');
 });
+
+test('Brevo receives plain text with the direct verification URL and no HTML tracking target', async t => {
+  const text = 'Verify\n\nhttps://example.invalid/api/auth/verify/fixture';
+  let payload;
+  t.mock.method(global, 'fetch', async (_, options) => {
+    payload = JSON.parse(options.body);
+    return Response.json({});
+  });
+  await require('../services/emailService').sendEmail('test@example.invalid', 'Verify', text);
+  assert.equal(payload.textContent, text);
+  assert.ok(!('htmlContent' in payload));
+});

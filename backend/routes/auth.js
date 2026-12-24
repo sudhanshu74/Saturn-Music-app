@@ -64,7 +64,7 @@ router.post('/signup', sendLimiter, async (req, res) => {
   }
   try {
     await emailService.sendEmail(email, 'Welcome to Saturn • Verify your email',
-      `<h2>Welcome to Saturn!</h2><p>Activate your ${role === 'artist' ? 'artist' : 'listener'} account within 15 minutes.</p><a href="${process.env.BACKEND_URL}${path}">Verify my account</a>`);
+      `Welcome to Saturn! Verify your ${role === 'artist' ? 'artist' : 'listener'} account within 15 minutes. Open this address or copy it into your browser:\n\n${process.env.BACKEND_URL}${path}`);
     res.status(201).json({ message: 'Check your email to verify your account before logging in.' });
   } catch {
     res.status(502).json({ message: 'Could not send verification email. Please try again later.' });
@@ -121,7 +121,7 @@ router.post('/forgot-password', sendLimiter, async (req, res) => {
   if (req.app.locals.demo) return res.json({ message: 'Local demo · Your reset code is ' + otp });
   try {
     await emailService.sendEmail(email, 'Saturn • Password reset',
-      `<h2>Password reset</h2><p>Your code is <strong>${otp}</strong>. It expires in 10 minutes.</p>`);
+      `Your Saturn password reset code is ${otp}. It expires in 10 minutes.`);
     res.json({ message });
   } catch {
     res.status(502).json({ message: 'Could not send the code. Please try again.' });

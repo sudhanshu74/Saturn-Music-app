@@ -3,7 +3,7 @@
  * Powered by Brevo REST API (Bypasses Render's firewall)
  */
 
-const sendEmail = async (toEmail, subject, htmlContent) => {
+const sendEmail = async (toEmail, subject, textContent) => {
   try {
     const response = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
@@ -17,7 +17,7 @@ const sendEmail = async (toEmail, subject, htmlContent) => {
         sender: { name: 'Saturn Music', email: process.env.EMAIL_USER }, 
         to: [{ email: toEmail }],
         subject: subject,
-        htmlContent: htmlContent
+        textContent
       })
     });
 

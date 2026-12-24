@@ -48,7 +48,7 @@ async function account(username, role) {
   const data = { username, role, email: username + '@example.org', password: 'SaturnDemo1!' };
   const client = request.agent(app);
   await client.post('/api/auth/signup').send(data).expect(201);
-  const link = new URL(latestEmail.match(/href="([^"]+)"/)[1]).pathname;
+  const link = new URL(latestEmail.split('\n').at(-1)).pathname;
   const claims = require('jsonwebtoken').decode(link.split('/').pop());
   assert.ok(claims.sealed && !claims.password && !claims.email && !claims.username);
   await client.get(link).expect('Referrer-Policy', 'no-referrer').expect('Cache-Control', 'no-store').expect(302);
