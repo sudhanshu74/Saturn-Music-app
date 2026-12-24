@@ -16,7 +16,7 @@ const port = process.env.PORT || 5000;
 
 mongoose.connect(process.env.MONGO_URI)
   .then(() => app.listen(port, () => console.log(`Saturn API listening on port ${port}`)))
-  .catch(err => {
-    console.error('Database connection failed:', err.message);
+  .catch(() => {
+    console.error('Database connection failed. Check MongoDB credentials, network access and TLS.');
     process.exit(1);
   });

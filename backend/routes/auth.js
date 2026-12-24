@@ -22,6 +22,28 @@ const passwordError = 'Use at least 8 characters, including an uppercase letter,
 const validPassword = value => typeof value === 'string' && /^(?=.*[A-Z])(?=.*\d)(?=.*[^\w\s]|.*_).{8,}$/.test(value);
 const roles = ['user', 'artist'];
 
+// Signed JWT claims are readable in URLs. Seal the signup details (including
+// the bcrypt hash) with a separate purpose-derived key before signing.
+function signupKey() {
+  return crypto.hkdfSync('sha256', process.env.JWT_SECRET, '', 'saturn/signup/v1', 32);
+}
+
+function sealSignup(details) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', signupKey(), iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify(details)), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url');
+}
+
+function openSignup(claims) {
+  // Accept previously emailed links only under the original JWT expiry.
+  if (claims.sealed === undefined) return claims;
+  const bytes = Buffer.from(claims.sealed, 'base64url');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', signupKey(), bytes.subarray(0, 12));
+  decipher.setAuthTag(bytes.subarray(12, 28));
+  return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
+}
+
 router.post('/signup', sendLimiter, async (req, res) => {
   const { username, email, password, role = 'user' } = req.body;
   if (!roles.includes(role)) return res.status(400).json({ message: 'Choose Listener or Artist.' });
@@ -33,7 +55,8 @@ router.post('/signup', sendLimiter, async (req, res) => {
   if (await User.exists({ email })) return res.status(400).json({ message: 'Email already in use.' });
 
   const token = jwt.sign({
-    purpose: 'signup', username: username.trim(), email, role, password: await bcrypt.hash(password, 10),
+    purpose: 'signup',
+    sealed: sealSignup({ username: username.trim(), email, role, password: await bcrypt.hash(password, 10) }),
   }, process.env.JWT_SECRET, { expiresIn: '15m' });
   const path = '/api/auth/verify/' + token;
   if (req.app.locals.demo) {
@@ -49,9 +72,12 @@ router.post('/signup', sendLimiter, async (req, res) => {
 });
 
 router.get('/verify/:token', async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
   try {
-    const { purpose, username, email, password, role = 'user' } = jwt.verify(req.params.token, process.env.JWT_SECRET);
-    if ((purpose && purpose !== 'signup') || !roles.includes(role) || !username || !password || !email) throw new Error();
+    const claims = jwt.verify(req.params.token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (claims.purpose && claims.purpose !== 'signup') throw new Error();
+    const { username, email, password, role = 'user' } = openSignup(claims);
+    if (!roles.includes(role) || !username || !password || !email) throw new Error();
     if (!await User.exists({ email })) {
       await User.create({ username, email, password, role, isVerified: true });
     }

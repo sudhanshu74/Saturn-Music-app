@@ -4,35 +4,31 @@ let redisClient = null;
 
 if (process.env.REDIS_URL) {
   try {
-    redisClient = redis.createClient({ 
+    redisClient = redis.createClient({
       url: process.env.REDIS_URL,
+      // Never replay a reservation queued during an outage. Discovery can miss
+      // cache while the same client recovers after an extended network failure.
+      disableOfflineQueue: true,
       socket: {
-        // Stop waiting after 3 seconds if connection hangs
-        connectTimeout: 3000, 
-        // Fail-Fast: Stop retry loop after 3 attempts
-        reconnectStrategy: (retries) => {
-          if (retries >= 3) {
-            console.warn('Redis unresponsive: Max retries reached. Bypassing cache.');
-            return new Error('Max Redis retries reached.');
-          }
-          return 1000; 
-        }
-      }
+        connectTimeout: 3000,
+        reconnectStrategy: retries => Math.min(300_000, 1000 * 2 ** retries),
+      },
     });
 
-    redisClient.on('error', (err) => {
-      console.warn('Redis warning: Cache safely bypassed.');
+    let warned = false;
+    const warn = () => {
+      if (!warned) console.warn('Redis unavailable. Discovery cache bypassed and protected playback blocked.');
+      warned = true;
+    };
+    redisClient.on('error', warn);
+    redisClient.on('ready', () => {
+      warned = false;
+      console.log('Redis connected.');
     });
-
-    redisClient.connect()
-      .then(() => {
-        console.log('✅ Redis connected successfully.');
-      })
-      .catch((err) => {
-        console.error('Redis asynchronous connection failed:', err);
-      });
-  } catch (err) {
-    console.error('Redis initialization failed:', err);
+    redisClient.connect().catch(warn);
+  } catch {
+    // URL parsing errors can contain credentials.
+    console.error('Redis initialization failed. Check REDIS_URL and TLS settings.');
     redisClient = null;
   }
 }

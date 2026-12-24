@@ -49,7 +49,9 @@ async function account(username, role) {
   const client = request.agent(app);
   await client.post('/api/auth/signup').send(data).expect(201);
   const link = new URL(latestEmail.match(/href="([^"]+)"/)[1]).pathname;
-  await client.get(link).expect(302);
+  const claims = require('jsonwebtoken').decode(link.split('/').pop());
+  assert.ok(claims.sealed && !claims.password && !claims.email && !claims.username);
+  await client.get(link).expect('Referrer-Policy', 'no-referrer').expect('Cache-Control', 'no-store').expect(302);
   const { body } = await client.post('/api/auth/login').send(data).expect(200);
   assert.equal(body.user.role, role || 'user');
   return { client, id: body.user.id, auth: 'Bearer ' + body.accessToken };
@@ -293,4 +295,16 @@ test('Redis hits recheck local ownership, verified artist status and deletion wi
   assert.equal((await mix(account)).songs.length, 3);
   await local.deleteOne();
   assert.deepEqual((await mix(account)).songs, external);
+});
+
+test('already issued signup links still verify until their original expiry', async () => {
+  const jwt = require('jsonwebtoken');
+  const details = { purpose: 'signup', role: 'user', username: 'Legacy', email: 'legacy@example.org',
+    password: await require('bcryptjs').hash(crypto.randomUUID(), 4) };
+  const verify = seconds => request(app).get('/api/auth/verify/' +
+    jwt.sign(details, process.env.JWT_SECRET, { expiresIn: seconds }));
+  await verify(-1).expect(400);
+  assert.equal(await User.exists({ email: details.email }), null);
+  await verify(60).expect(302);
+  assert.equal((await User.findOne({ email: details.email })).password, details.password);
 });

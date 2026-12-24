@@ -1,6 +1,6 @@
 # Saturn Music
 
-Saturn combines Apple’s iTunes previews with full tracks published by artists. The React frontend can be deployed on Vercel and the Express API on Render. MongoDB stores accounts, playlists, listening preferences and original media. Redis is optional.
+Saturn combines Apple’s iTunes previews with full tracks published by artists. The React frontend can be deployed on Vercel and the Express API on Render. MongoDB stores accounts, playlists, listening preferences and original media. Redis is optional for discovery and required for protected playback. Public release is blocked pending the checks in DEPLOY.md.
 
 **Upgrading an existing installation?** Follow [DEPLOY.md](DEPLOY.md) for branch, host settings, deployment order, smoke tests and rollback. Keep your current MongoDB connection and signing secrets.
 
@@ -24,7 +24,8 @@ To use your own development database and email, copy `backend/.env.example` to `
 - Guests can search, explore genres and play music. Signed-in listeners have playlists, likes and a personal Daily Mix. Recently played tracks are saved per account on the current browser.
 - Sign up as an artist or choose **Upload → Enable artist access** from a verified listener account. This one-way upgrade keeps the account ID and library. Your username is the public artist name.
 - In **Artist Studio**, select **Upload track**, add audio and optional cover art, preview the release and confirm you have publishing rights. Published tracks appear in New releases, search and mixes. Only their owner can remove them.
-- MP3, PCM WAV and AAC M4A audio are supported up to 30 MB. The server checks the file format and duration. JPEG, PNG or WebP artwork up to 5 MB and 25 megapixels is re-encoded to WebP. Browser support varies by audio format.
+- Maximum three retained uploads per artist including reservations. Audio must be below 2,000,000 bytes. GridFS accepts MP3, PCM WAV or AAC M4A. Cloud admission accepts MP3 only. JPEG, PNG or WebP covers must fit 100,000 bytes before and after WebP processing.
+
 - Each verified artist has a limit of 25 upload attempts per hour per server. Artist media is public and stored in MongoDB GridFS. Removing a release also removes saved copies from database playlists and likes. Previously downloaded files and items in open browser queues may persist.
 - Press Ctrl+K or ⌘K to search, Space to play or pause when the page has focus and Esc to close dialogs. Tap the current song on mobile for the full player. Motion respects reduced-motion preferences.
 
@@ -39,9 +40,9 @@ To use your own development database and email, copy `backend/.env.example` to `
 | Featured mixes and genres | Derived from live chart data, recent releases and the listener’s mix. |
 | Liked Songs | A dedicated system playlist kept separate from older user-created playlists of the same name. |
 
-The server caches Apple search results for an hour, chart data for 15 minutes and personalized Apple results for up to a day. Keys include the storefront. Daily Mix keys also include the UTC date, listener ID and recent artist preferences. MongoDB releases are fetched fresh. The player logs successful playback and updates recommendations without replacing the active queue.
+The server caches Apple search results for an hour, chart data for 15 minutes and personalized Apple results for up to a day. Keys include the storefront. Daily Mix snapshots use listener ID and six-hour IST windows starting at midnight, 06:00, noon and 18:00. Plays influence future windows. Local releases are rechecked on every mix read.
 
-Apple content is labeled as previews. Full playback is available for uploaded releases. Review Apple’s current terms, artwork usage, attribution, playback restrictions and your music rights before a public rollout.
+Apple promotional compliance remains unresolved. See [release gates](DEPLOY.md).
 
 ## Session compatibility
 

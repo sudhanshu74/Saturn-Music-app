@@ -22,14 +22,13 @@ const sendEmail = async (toEmail, subject, htmlContent) => {
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(`Brevo API Error: ${JSON.stringify(errorData)}`);
+      console.error('Brevo rejected the message. HTTP', response.status);
+      throw new Error('Email delivery rejected');
     }
     
     return await response.json();
-  } catch (error) {
-    console.error("Email Service Error:", error.message);
-    throw error; 
+  } catch {
+    throw new Error('Email delivery failed');
   }
 };
 

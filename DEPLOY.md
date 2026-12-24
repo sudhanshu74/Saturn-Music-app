@@ -1,74 +1,28 @@
-# Upgrade Saturn on GitHub, Render and Vercel
+# Saturn release checklist — Phase 2.6
 
-This update targets [sudhanshu74/Saturn-Music-app](https://github.com/sudhanshu74/Saturn-Music-app) at commit `b442dc4d4aff13ab51cab51e8b94f963839a0e73`. It keeps the existing `backend/` and `frontend/` directories. Reuse the current hosts and database.
+**Hold public release and cloud activation.** These are instructions for a separately approved rollout. Keep automatic promotion off. Record both last-good deployment IDs and configuration revisions privately. Confirm a recoverable database backup. Never put credentials in Git, build logs or Vite variables.
 
-## 1. Prepare two pull requests
+## Configuration
 
-Use the merge kit's START-HERE.md guide from a clean clone. Merge the API change first, with the original frontend still in place. Confirm the Render deployment passed its health and compatibility checks before merging the UI. The kit keeps the existing folders and production commands. Only commits merged into a host's configured production branch should reach production. Verify your branch and auto-deploy settings on both services.
+- Render Web Service, Free, Node 22.x as tested, root `backend`, build `npm ci --omit=dev`, start `npm start`, health path `/api/health`. Accept Render's PORT. Never run demo on a host.
+- Set NODE_ENV=production. Retain MONGO_URI with the existing database, distinct JWT_SECRET and REFRESH_TOKEN_SECRET, BREVO_API_KEY and verified EMAIL_USER. FRONTEND_URL is the exact Vercel HTTPS origin. BACKEND_URL is the exact Render HTTPS origin. Neither takes a path, trailing slash or /api. Leave EXTRA_FRONTEND_ORIGINS empty unless explicitly approving additional comma-separated exact trusted origins. ITUNES_COUNTRY is optional, two letters, default US.
+- Vercel Vite project, Node 22.x, root `frontend`, install `npm ci --include=dev`, build `npm run build`, output `dist`. Set VITE_API_URL equal to BACKEND_URL, VITE_PROTECTED_PLAYBACK=false and VITE_PLAYBACK_TABS=false. Rebuild for changes. Keep preview environments isolated. Retain vercel.json SPA rewrite. Verify /saturn-playback.js returns JavaScript rather than HTML before enabling.
+- Render baseline uses SATURN_MEDIA_UPLOAD_MODE=gridfs, SATURN_MEDIA_MAX_BYTES=268435456 or a smaller positive ceiling, SATURN_PROTECTED_UPLOADS=false, SATURN_CDN_REDIRECTS=false, SATURN_CDN_EMERGENCY_STOP=false, SATURN_PLAYBACK_ENABLED=false and SATURN_PLAYBACK_STOP=false. Leave optional cloud secrets and attestations unset until required. Origin and request budgets default to zero. Use backend/.env.example for remaining limits. No separate Redis host, port, REST token, email password or Vite provider credentials are consumed.
+- REDIS_URL is optional for discovery and required for protected playback. The production connectivity report remains unresolved. Compare the private Render value to the intended production Upstash TLS Redis URL including current endpoint, port and encoded password. Exclude staging and REST endpoints. Check active status, quota, DNS, TLS, authentication and EVAL from an authorized environment. Never log connection details. Retries back off to five minutes. Cache misses use local/provider fallback, protected requests fail closed.
+- Atlas must support transactions and majority writes. Verify Mongoose index creation permissions and actual indexes before traffic. Check unique users.email, songs.owner, songs.createdAt descending plus _id descending, playlists unique (user,isLikes) partial on isLikes=true and dailymixes.expiresAt TTL 0. Retain GridFS media.files and media.chunks indexes. Artist journal, daily snapshots and media_capacity/media_delivery use unique _id. Collections initialize on demand. No backfill, index drops, GridFS migration or ledger resets.
 
-The full source in the kit is a reference copy of the final tree. The two patches already contain all changes. Keep the original Git history and environment files.
+## Release gates and order
 
-On the updated tree, Node.js 24 LTS supports the following commands from the repository root.
+1. Resolve [Apple promotional terms](https://performance-partners.apple.com/search-api). Artwork and previews must promote the corresponding store item with a nearby approved direct purchase badge and preview credit “provided courtesy of iTunes”. Stream previews only. No saving, downloading, caching audio, video synchronization, independent entertainment or unrelated promotion. Current unbranded cards, mixes and continuous playback need a compliant approved design or separate rights before release. Preserve saved references. Verify artist rights separately.
+2. Obtain fresh plan, consumption, reset dates and remaining allowances for Render transfer, hours and builds, Vercel transfer/builds, Atlas cluster storage including indexes, Upstash commands/traffic/storage, Brevo sends, Cloudinary shared credits and ImageKit storage/traffic. Require free eligibility, no paid upgrades or billable overages and margins for non-media traffic, retries and reporting lag. Verify [Render Free restrictions](https://render.com/docs/free) including external traffic and suitability for hobby use. Historical readings do not grant permission. No paid fallback.
+3. After approval deploy the compatible API first with switches off. Check health 200, exact credentialed CORS, unauthorized playlists and daily-mix 401, existing account, playlist, likes, recommendations, search, GridFS seeking and unrelated-origin denial. Allow about a minute after Render idle sleep. Verify loading and Retry feedback without resubmitting writes. Health checks Mongo connectivity only. Then promote the matching web build. Reload /studio, check signup, real mail verification, password reset, refresh after 15 minutes, two-tab logout, queue, seek, repeat, shuffle, play history and stable Daily Mix. Use approved accounts only.
+4. Only after separate clearance, validate protected delivery in staging first. Set REDIS_URL and server-only CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET. Set positive SATURN_PLAYBACK_REQUESTS, SATURN_PLAYBACK_ORIGIN_BYTES and SATURN_PLAYBACK_BYTES (initial maximum 500000000 downstream over 31 days). Include overhead outside the body-byte ledger. Origin can debit an entire file per Range. SATURN_PLAYBACK_CAPACITY_JSON requires backend and cloud matching the configured origin and cloud name, noOverages=true, numeric renderBytes and cloudBytes covering respective allocations, verifiedAt from actual verification in UTC ISO milliseconds ending Z, younger than 24 hours. Renew only after rechecking. Set SATURN_PLAYBACK_ENABLED=true then build with VITE_PROTECTED_PLAYBACK=true. Leave tabs at 1 unless coordinated with VITE_PLAYBACK_TABS=true and SATURN_PLAYBACK_TABS=2 through 8.
+5. Enable new cloud uploads last. Add IMAGEKIT_PRIVATE_KEY, IMAGEKIT_URL_ENDPOINT (https://ik.imagekit.io/ID without trailing slash), IMAGEKIT_CAPACITY_JSON with plan "Forever Free", matching endpoint, verifiedAt in the same format under seven days old, integer used storageBytes and bandwidthBytes and totals storageLimitBytes and bandwidthLimitBytes. Cloudinary usage checked automatically. Admission requires projected usage below 70% of each tracked limit. Use SATURN_MEDIA_UPLOAD_MODE=cloud and SATURN_PROTECTED_UPLOADS=true together. Enable SATURN_CDN_REDIRECTS only after checking artwork delivery and inventorying any legacy public assets. Authenticated audio never redirects. Test approved MP3, WebP, quota, deletion and ledger settlement in staging. AAC/M4A cloud publishing remains deferred.
 
-```sh
-npm run setup
-npm test
-npm run build
-```
+## One pending physical Safari check
 
-The tests create a disposable MongoDB database. The first run may download MongoDB. To try the UI locally, run `npm run demo` with no production Vite environment file or exported API URL. The demo binds to loopback, uses generated keys and displays test email links locally. Never use real credentials in demo mode.
+Use the actual integrated frontend and API on separately approved isolated HTTPS sites matching the cross-site topology, never a public tunnel or production data. Use a disposable account and authorized staging MP3. In normal iPhone Safari with default privacy settings sign in, play and seek, pause and resume, lock briefly, return, skip and confirm Range 206. After access expiry trigger a protected API call and verify refresh and another play. Check copied worker URL denial in another tab, then logout and verify new requests fail. Record only status codes, timings and symptoms. Remove test data by exact ID after approval. Worker requests omit cookies but account renewal depends on Secure HttpOnly SameSite=None Partitioned cookies. [WebKit CHIPS support](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/) alone cannot establish compatibility. Hold if storage, renewal or worker control fails.
 
-## 2. Check your existing services before merging
+## Stop and rollback
 
-Keep working host settings. The table below is a reference for comparison. Record the last good deployment on each host and back up MongoDB. Keep the existing database name, signing keys and verified sender. No account migration or playlist import is required. Existing accounts retain the stored role `user` or `admin` until a verified listener enables `artist`. Artist tools use the stored role and account ID, independent of any browser role selection.
-
-| Setting | Render API | Vercel web app |
-| --- | --- | --- |
-| Root directory | `backend` | `frontend` |
-| Node.js | 24 LTS | 24 LTS |
-| Install / build | `npm ci --omit=dev` | Install with `npm ci --include=dev`, build with `npm run build` |
-| Start / output | `npm start` | `dist` |
-| Health check | `/api/health` after the new API is running | Visit `/` and reload `/studio` |
-
-These commands assume the listed root directories. If a service already builds from the repository root, use the corresponding `--prefix backend` or `--prefix frontend` command and set Vercel output to `frontend/dist`. Prefer the listed roots to retain the existing Vercel SPA rewrite in `frontend/vercel.json`. Render sets `PORT` automatically.
-
-### Render environment
-
-| Key | What to set |
-| --- | --- |
-| `NODE_ENV` | `production` |
-| `MONGO_URI` | Keep your current connection string including its database name. |
-| `JWT_SECRET`, `REFRESH_TOKEN_SECRET` | Keep both existing distinct values. Changing them will invalidate sessions. |
-| `BREVO_API_KEY`, `EMAIL_USER` | Keep your Brevo key and verified sender for verification and password reset. |
-| `FRONTEND_URL` | Exact public HTTPS origin of the Vercel production site or its custom domain. Used for CORS and post-verification redirects. |
-| `BACKEND_URL` | Exact public HTTPS origin of the Render API. Used to build verification links. |
-| `REDIS_URL` | Keep the existing value if configured. The API falls back to an in-process cache. |
-| `ITUNES_COUNTRY` | Optional two-letter storefront such as `IN` or `US`. Defaults to `US`. Redeploy the API after changing it. |
-| `EXTRA_FRONTEND_ORIGINS` | Optional comma-separated list of additional trusted HTTPS origins. Grant access only to sites you control. |
-
-### Vercel environment
-
-Set `VITE_API_URL` to the **same public HTTPS origin as Render’s BACKEND_URL**. Use the origin alone with no `/api` suffix or path. Set the correct scope for Production and any Preview deployments. Rebuild the frontend after changing this value. Vite embeds it at build time.
-
-Keep secrets exclusively in Render. Never put database credentials, signing secrets, mail credentials or Redis credentials in Vite variables, GitHub or the patch. Do not run the demo command on either host.
-
-## 3. Verify the rollout
-
-1. For an authenticated preview, use a separate staging database, signing keys and Render service with a trusted preview origin. Point the preview at staging. Keep production CORS restricted to your own origins.
-2. Review the API pull request and keep the previous Vercel UI running. After Render builds the API from the merged commit, verify `/api/health` and run the read-only check below. Pass the two HTTPS origins without paths.
-
-```sh
-node qa/check-api.cjs "$BACKEND_URL" "$FRONTEND_URL"
-```
-
-3. The check verifies the database, credentialed CORS, protected endpoints, releases and chart availability. A provider outage can make the chart check fail. Check the cause before proceeding. Log in through the original frontend, verify an old playlist, play a preview and open Daily Mix.
-4. Review and merge the web change. Check Vercel's production URL, including a direct reload of `/studio`. Test renewal after 15 minutes, logout across tabs, email verification and password reset. Check a test artist's upload and seeking in another account. Verify that the owner can remove a release without deleting other saved songs.
-5. Production sets Secure, HttpOnly, SameSite=None and Partitioned. Cookies issued by the original API convert on successful refresh. Browsers that already blocked the previous cookie may need one fresh login. Browsers without partitioned cookie support may require related custom domains when third-party cookies are blocked. No custom domain is required to use the current hosting configuration.
-
-## Storage and rollback
-
-MongoDB stores metadata in `songs` and file data in `media.files` and `media.chunks`. A persistent Render disk is unnecessary. Budget storage, bandwidth and backups for full recordings. Allow multipart requests over 35 MB if using an additional reverse proxy. Keep Range headers for seeking. For public uploads, plan rights review, content moderation, storage quotas and cleanup for interrupted uploads.
-
-If the UI fails, restore the previous Vercel deployment and keep the updated API running. Revert the web pull request in GitHub before the next automatic rollout. The original UI was tested against the new API.
-
-If the API fails before promotion, hold the UI. Check the Render build, health response, dependency install and environment first. The old API cannot renew rotated cookies, and its user schema does not accept artist accounts. Before reverting the API after new data has been created, prefer a compatible fix that retains the session and role changes. Restoring an old API may require users to log in again. Preserve MongoDB, including GridFS, and avoid resetting the database.
+Set SATURN_PLAYBACK_STOP=true, SATURN_CDN_EMERGENCY_STOP=true and SATURN_PROTECTED_UPLOADS=false with cloud mode retained to block uploads. Restart all API instances. Disable SATURN_PLAYBACK_ENABLED and SATURN_CDN_REDIRECTS. Verify denied grants, uploads and protected audio plus healthy unrelated endpoints. Previously buffered bytes and issued CDN links cannot be recalled. Restore the last compatible Vercel build with worker flags off, reload clients and check worker control. Restore only an API version that honors protected assets, reservations and current sessions. Older versions cannot read sealed signup links, so allow 15 minutes or reissue links. Returning to gridfs enables local uploads. Preserve all media, journals, ledgers, IDs and signing keys. Never restore public audio fallback.
