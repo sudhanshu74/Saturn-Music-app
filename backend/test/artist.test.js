@@ -304,6 +304,8 @@ test('already issued signup links still verify until their original expiry', asy
   const verify = seconds => request(app).get('/api/auth/verify/' +
     jwt.sign(details, process.env.JWT_SECRET, { expiresIn: seconds }));
   await verify(-1).expect(400);
+  await verify(-1).set('Accept', 'text/html').expect(302)
+    .expect('Location', process.env.FRONTEND_URL + '/auth?verified=0');
   assert.equal(await User.exists({ email: details.email }), null);
   await verify(60).expect(302);
   assert.equal((await User.findOne({ email: details.email })).password, details.password);

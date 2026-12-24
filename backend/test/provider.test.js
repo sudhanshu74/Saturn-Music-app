@@ -45,3 +45,18 @@ test('Brevo receives plain text with the direct verification URL and no HTML tra
   assert.equal(payload.textContent, text);
   assert.ok(!('htmlContent' in payload));
 });
+
+test('reset email includes matching plain and HTML codes without links', async t => {
+  const mail = require('../services/emailService');
+  const otp = '012345';
+  t.mock.method(global, 'fetch', async (_, options) => {
+    const body = JSON.parse(options.body);
+    assert.match(body.textContent, /012345/);
+    assert.match(body.htmlContent, />012345</);
+    assert.match(body.htmlContent, /10 minutes/);
+    assert.doesNotMatch(body.htmlContent, /href=/);
+    return Response.json({});
+  });
+  await mail.sendEmail('test@example.invalid', 'Reset', otp, mail.resetEmail(otp));
+  assert.throws(() => mail.resetEmail('<script>'));
+});

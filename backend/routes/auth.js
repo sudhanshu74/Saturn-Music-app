@@ -83,6 +83,9 @@ router.get('/verify/:token', async (req, res) => {
     }
     res.redirect((req.app.locals.demo ? '' : process.env.FRONTEND_URL) + '/auth?verified=1');
   } catch {
+    if (req.accepts(['text', 'html']) === 'html') {
+      return res.redirect((req.app.locals.demo ? '' : process.env.FRONTEND_URL) + '/auth?verified=0');
+    }
     res.status(400).send('Invalid or expired verification link. Please sign up again.');
   }
 });
@@ -121,7 +124,7 @@ router.post('/forgot-password', sendLimiter, async (req, res) => {
   if (req.app.locals.demo) return res.json({ message: 'Local demo · Your reset code is ' + otp });
   try {
     await emailService.sendEmail(email, 'Saturn • Password reset',
-      `Your Saturn password reset code is ${otp}. It expires in 10 minutes.`);
+      `Your Saturn password reset code is ${otp}. It expires in 10 minutes.`, emailService.resetEmail(otp));
     res.json({ message });
   } catch {
     res.status(502).json({ message: 'Could not send the code. Please try again.' });
