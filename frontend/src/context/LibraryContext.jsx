@@ -19,6 +19,9 @@ export function LibraryProvider({ children }) {
   const [chartError, setChartError] = useState('');
   const [dailyError, setDailyError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [releaseLoading, setReleaseLoading] = useState(true);
+  const [dailyLoading, setDailyLoading] = useState(true);
+  const releaseController = useRef(null);
   const [revision, setRevision] = useState(0);
   const [releaseRevision, setReleaseRevision] = useState(0);
   const requestId = useRef(0);
@@ -45,24 +48,36 @@ export function LibraryProvider({ children }) {
     const ctrl = new AbortController();
     setChartError('');
     setLoading(true);
-    api('/songs/trending', { signal: ctrl.signal, auth: false })
-      .then(setChart)
+    api('/songs/trending', { signal: ctrl.signal, auth: false, recover: true })
+      .then(data => { if (!ctrl.signal.aborted) setChart(data); })
       .catch(err => { if (!ctrl.signal.aborted) setChartError(err.message); })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
     return () => ctrl.abort();
   }, [revision]);
 
   function syncReleases() {
+    releaseController.current?.abort();
+    const ctrl = new AbortController();
+    releaseController.current = ctrl;
     const id = ++requestId.current;
-    return api('/releases', { auth: false }).then(data => {
-      if (id !== requestId.current) return;
+    setReleaseLoading(true);
+    setReleaseError('');
+    return api('/releases', { auth: false, signal: ctrl.signal, recover: true }).then(data => {
+      if (id !== requestId.current || ctrl.signal.aborted) return;
       setReleases(data);
       setReleaseError('');
       setReleaseRevision(n => n + 1);
-    }).catch(err => { if (id === requestId.current) setReleaseError(err.message); });
+    }).catch(err => {
+      if (id === requestId.current && !ctrl.signal.aborted) setReleaseError(err.message);
+    }).finally(() => {
+      if (id === requestId.current && !ctrl.signal.aborted) setReleaseLoading(false);
+    });
   }
 
-  useEffect(() => { syncReleases(); }, [revision]);
+  useEffect(() => {
+    syncReleases();
+    return () => releaseController.current?.abort();
+  }, [revision]);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -82,9 +97,15 @@ export function LibraryProvider({ children }) {
     setDailyError('');
     close();
     if (user) {
-      api('/playlists', { signal: ctrl.signal })
-        .then(data => setLists(data.map(p => ({ ...p, songs: storedTracks(p.songs) }))))
-        .catch(err => { if (!ctrl.signal.aborted) setToast(err.message); });
+      api('/playlists', { signal: ctrl.signal, recover: true })
+        .then(data => {
+          if (!ctrl.signal.aborted) {
+            setLists(data.map(p => ({ ...p, songs: storedTracks(p.songs) })));
+          }
+        })
+        .catch(err => {
+          if (!ctrl.signal.aborted) setToast(err.message);
+        });
     }
     return () => ctrl.abort();
   }, [user?.id]);
@@ -107,19 +128,20 @@ export function LibraryProvider({ children }) {
   }, [user?.id]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) { setDailyLoading(false); return; }
     const ctrl = new AbortController();
+    setDailyLoading(true);
+    setDailyError('');
     const timer = setTimeout(() => {
-      setDailyError('');
       api('/songs/daily-mix', {
-        signal: ctrl.signal,
-        onPartial: () => setDailyError('Some recommendations are unavailable.'),
+        signal: ctrl.signal, recover: true,
+        onPartial: () => { if (!ctrl.signal.aborted) setDailyError('Some recommendations are unavailable.'); },
       }).then(data => { if (!ctrl.signal.aborted) setDaily(data); }).catch(err => {
         if (!ctrl.signal.aborted) {
           setDaily([]);
           setDailyError(err.message);
         }
-      });
+      }).finally(() => { if (!ctrl.signal.aborted) setDailyLoading(false); });
     }, 280);
     return () => { clearTimeout(timer); ctrl.abort(); };
   }, [user?.id, mixWindow, releaseRevision, revision]);
@@ -172,6 +194,8 @@ export function LibraryProvider({ children }) {
     setLists(old => old.map(p => ({ ...p, songs: without(p.songs) })));
     setDaily(without);
     ++requestId.current;
+    releaseController.current?.abort();
+    setReleaseLoading(false);
     setReleases(without);
     setReleaseRevision(n => n + 1);
     forget(id);
@@ -180,7 +204,7 @@ export function LibraryProvider({ children }) {
 
   return <LibraryContext.Provider value={{
     playlists, likes, isLiked, toggleLike, createPlaylist, changePlaylist, deletePlaylist,
-    mixes, genres, loading, chartError, dailyError, refreshCatalog,
+    mixes, genres, loading, releaseLoading, dailyLoading, chartError, dailyError, refreshCatalog,
     unpublish, releases, syncReleases, releaseError, daily, chart, create, options, guarded,
     modal, setModal, close, menu, setMenu, notify: setToast,
   }}>

@@ -175,3 +175,22 @@
 @media (hover: none) {
   .saturn-home .hover-play { display: none; }
 }
+
+/* Homepage loading and retry feedback */
+.saturn-home .loading-dots { display: inline-flex; white-space: nowrap; }
+.saturn-home .loading-dots span { animation: saturn-loading-dot 1.4s infinite; }
+.saturn-home .loading-dots span:nth-child(2) { animation-delay: .2s; }
+.saturn-home .loading-dots span:nth-child(3) { animation-delay: .4s; }
+@keyframes saturn-loading-dot {
+  0%, 60%, 100% { opacity: .25; }
+  30% { opacity: 1; }
+}
+.saturn-home .catalog-note .text-link {
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+@media (prefers-reduced-motion: reduce) {
+  .saturn-home .loading-dots span { animation: none; }
+}

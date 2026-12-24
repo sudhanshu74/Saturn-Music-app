@@ -40,35 +40,40 @@ function WelcomeBanner() {
 
 const homeRowSize = 8;
 
-function HomeRow({ title, to, songs, empty, error, retry }) {
-  return <section className="home-row" aria-label={title}>
+function HomeLoading() {
+  return <p className="home-empty" role="status">Loading<span className="loading-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></p>;
+}
+
+function HomeRow({ title, to, songs, empty, error, retry, loading }) {
+  return <section className="home-row" aria-label={title} aria-busy={Boolean(loading)}>
     <h2>{to ? <Link to={to}>{title}</Link> : title}</h2>
-    <Retry message={error} action={retry} />
+    {!loading && <Retry message={error} action={retry} />}
     {songs.length > 0 ? <div className="home-cards">
       {songs.slice(0, homeRowSize).map((song, index) =>
         <SongCard key={song._id} {...{ song, index, songs }} />)}
-    </div> : !error && <p className="home-empty" role="status">{empty}</p>}
+    </div> : loading ? <HomeLoading /> : !error && <p className="home-empty" role="status">{empty}</p>}
   </section>;
 }
 
 function Home() {
   const { user } = useContext(AuthContext);
-  const { daily, chart, releases, loading, dailyError, chartError, releaseError, refreshCatalog, syncReleases } = useLibrary();
+  const { daily, chart, releases, loading, dailyLoading, releaseLoading, dailyError, chartError, releaseError, refreshCatalog, syncReleases } = useLibrary();
   // Keep the server's personalized order. Guests use the same discovery pool,
   // starting beyond the tracks already visible in Trending.
   const personalized = user && daily.length > 0;
   const originals = releases.filter(track => !track.preview);
   const suggestions = user ? daily
     : unique([...chart.slice(homeRowSize), ...originals, ...chart.slice(0, homeRowSize)]);
+  const mixLoading = user ? dailyLoading : loading || releaseLoading;
+  const mixError = user ? dailyError : !suggestions.length ? chartError || releaseError : '';
   return <div className="saturn-home">
     <WelcomeBanner />
     <HomeRow title="Daily Mix" to={personalized ? '/daily' : undefined} songs={suggestions}
-      empty={loading ? 'Finding music…' : 'No tracks available yet.'}
-      error={user && !chartError && dailyError} retry={refreshCatalog} />
+      loading={mixLoading} empty="No tracks available yet." error={mixError} retry={refreshCatalog} />
     <HomeRow title="Trending Now" to="/trending" songs={chart}
-      empty={loading ? 'Loading chart…' : 'No chart available yet.'} error={chartError} retry={refreshCatalog} />
+      loading={loading} empty="No chart available yet." error={chartError} retry={refreshCatalog} />
     <HomeRow title="Artist Originals" to="/releases" songs={originals}
-      empty="No artist uploads yet." error={releaseError} retry={syncReleases} />
+      loading={releaseLoading} empty="No artist uploads yet." error={releaseError} retry={syncReleases} />
   </div>;
 }
 

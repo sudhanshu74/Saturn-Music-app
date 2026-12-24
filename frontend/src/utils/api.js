@@ -2,6 +2,57 @@ export const apiBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$
 export const mediaUrl = url => url?.startsWith('/api/') ? apiBase + url : url;
 let refreshing;
 
+// Only opted-in catalogue reads recover from transient gateway/network failures.
+async function catalogFetch(url, options) {
+  const parent = options.signal;
+  const ctrl = new AbortController();
+  const abort = () => ctrl.abort();
+  if (parent?.aborted) abort();
+  parent?.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(abort, 90_000);
+  const delays = [3000, 7000, 15000, 25000, 30000];
+  function wait(ms) {
+    return new Promise((resolve, reject) => {
+      if (ctrl.signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+      const cancel = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      const timer = setTimeout(() => {
+        ctrl.signal.removeEventListener('abort', cancel);
+        resolve();
+      }, ms);
+      ctrl.signal.addEventListener('abort', cancel, { once: true });
+    });
+  }
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await fetch(url, { ...options, signal: ctrl.signal });
+        if (![502, 503, 504].includes(res.status) || attempt === delays.length) {
+          // Buffer this small JSON response while the deadline is still active.
+          const body = await res.arrayBuffer();
+          return new Response([204, 205, 304].includes(res.status) ? null : body, {
+            status: res.status, statusText: res.statusText, headers: res.headers,
+          });
+        }
+        await res.body?.cancel().catch(() => {});
+      } catch (err) {
+        if (ctrl.signal.aborted || !(err instanceof TypeError) || attempt === delays.length) throw err;
+      }
+      await wait(delays[attempt]);
+    }
+  } catch (err) {
+    if (ctrl.signal.aborted && !parent?.aborted) {
+      throw new Error('Saturn is taking too long to respond. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+    parent?.removeEventListener('abort', abort);
+  }
+}
+
 export function saveSession(data) {
   if (data) {
     localStorage.setItem('saturn_user', JSON.stringify(data.user));
@@ -43,11 +94,12 @@ async function refresh(token, account) {
 }
 
 // Share a single refresh across concurrent requests. Browsers supply multipart boundaries.
-export async function api(path, { method = 'GET', body, signal, auth = true, onPartial, onHeaders } = {}) {
+export async function api(path, { method = 'GET', body, signal, auth = true, onPartial, onHeaders, recover = false } = {}) {
   const token = auth && localStorage.getItem('saturn_token');
   const account = token && JSON.parse(localStorage.getItem('saturn_user'))?.id;
   const json = body && !(body instanceof FormData);
-  const send = access => fetch(apiBase + '/api' + path, {
+  const request = recover && method === 'GET' ? catalogFetch : fetch;
+  const send = access => request(apiBase + '/api' + path, {
     method, credentials: 'include', signal, body: json ? JSON.stringify(body) : body,
     headers: {
       ...(json && { 'Content-Type': 'application/json' }),
