@@ -1,21 +1,20 @@
 
-export const apiBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+export const apiBase = (import.meta.env?.VITE_API_URL || '').trim().replace(/\/+$/, '');
 export const mediaUrl = url => url?.startsWith('/api/') ? apiBase + url : url;
 
 let refreshing;
-let backendRecovery = null;
 
 // Recovery applies only to explicitly opted-in GET requests.
 const RECOVERY_TIMEOUT = 180_000;
 const REQUEST_TIMEOUT = 30_000;
-const RETRY_DELAYS = [3000, 7000, 15000, 25000, 30000];
+const RETRY_DELAYS = [1500, 4000, 9000, 16000, 25000, 32000, 32000];
 const TRANSIENT_STATUS = new Set([429, 502, 503, 504]);
 
 function abortError() {
   return new DOMException('Aborted', 'AbortError');
 }
 
-// Abortable delay used by both catalogue and readiness recovery.
+// Only the failed GET waits.
 function wait(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -56,7 +55,7 @@ function retryAfter(response) {
 }
 
 // Bound each individual network attempt, including response reading.
-async function timedFetch(url, options, parent) {
+async function timedFetch(url, options, parent, timeout = REQUEST_TIMEOUT) {
   const ctrl = new AbortController();
   let timedOut = false;
 
@@ -69,7 +68,7 @@ async function timedFetch(url, options, parent) {
   const timer = setTimeout(() => {
     timedOut = true;
     ctrl.abort();
-  }, REQUEST_TIMEOUT);
+  }, timeout);
 
   try {
     const response = await fetch(url, {
@@ -99,195 +98,33 @@ async function timedFetch(url, options, parent) {
   }
 }
 
-// Check backend readiness without sending authentication credentials.
-async function checkBackend(signal) {
-  let attempt = 0;
-
-  while (!signal.aborted) {
+// One deadline per logical read, including any authenticated replay.
+async function catalogFetch(url, options, budget, account) {
+  const { deadline } = budget;
+  const { signal } = options;
+  for (;;) {
+    const attempt = budget.retries;
+    if (signal?.aborted) throw abortError();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    if (account) options.headers.Authorization = 'Bearer ' + currentToken(account);
     let serverDelay = 0;
-
     try {
-      const response = await timedFetch(
-        apiBase + '/api/health',
-        {
-          method: 'GET',
-          credentials: 'omit',
-          cache: 'no-store',
-        },
-        signal
-      );
-
-      if (response.ok) {
-        const data = await response.json().catch(() => null);
-
-        if (data?.status === 'ok') return;
-      } else {
-        if (!TRANSIENT_STATUS.has(response.status)) {
-          throw new Error(
-            'Saturn readiness check failed. Please try again.'
-          );
-        }
-
-        serverDelay = retryAfter(response);
-      }
+      const response = await timedFetch(url, options, signal, Math.min(REQUEST_TIMEOUT, remaining));
+      // A waking host can serve an HTML splash instead of the JSON catalogue.
+      const splash = response.ok && response.headers.get('content-type')?.includes('text/html');
+      if ((!splash && !TRANSIENT_STATUS.has(response.status)) || attempt === RETRY_DELAYS.length) return response;
+      serverDelay = retryAfter(response);
     } catch (err) {
-      if (signal.aborted) throw abortError();
-
-      if (!(err instanceof TypeError)) throw err;
+      if (signal?.aborted || !(err instanceof TypeError) || attempt === RETRY_DELAYS.length) throw err;
     }
-
-    const delay = RETRY_DELAYS[
-      Math.min(attempt, RETRY_DELAYS.length - 1)
-    ];
-
-    attempt++;
-
-    await wait(Math.max(delay, serverDelay), signal);
+    const delay = Math.max(RETRY_DELAYS[attempt], serverDelay);
+    const jittered = Math.ceil(delay * (1 + Math.random() * 0.3));
+    if (Date.now() + jittered >= deadline) break;
+    budget.retries++;
+    await wait(jittered, signal);
   }
-
-  throw abortError();
-}
-
-// Share one readiness sequence across recovering requests in this tab.
-// Cancel the sequence when no requests are waiting for it.
-function waitForBackend(signal) {
-  if (signal.aborted) {
-    return Promise.reject(abortError());
-  }
-
-  if (!backendRecovery) {
-    const controller = new AbortController();
-
-    const recovery = {
-      controller,
-      waiters: 0,
-      promise: null,
-    };
-
-    backendRecovery = recovery;
-
-    recovery.promise = checkBackend(controller.signal)
-      .finally(() => {
-        if (backendRecovery === recovery) {
-          backendRecovery = null;
-        }
-      });
-  }
-
-  const recovery = backendRecovery;
-
-  recovery.waiters++;
-
-  return new Promise((resolve, reject) => {
-    let finished = false;
-
-    function finish(callback, value) {
-      if (finished) return;
-
-      finished = true;
-
-      signal.removeEventListener('abort', cancel);
-
-      recovery.waiters--;
-
-      if (
-        recovery.waiters === 0 &&
-        backendRecovery === recovery
-      ) {
-        backendRecovery = null;
-        recovery.controller.abort();
-      }
-
-      callback(value);
-    }
-
-    function cancel() {
-      finish(reject, abortError());
-    }
-
-    signal.addEventListener('abort', cancel, { once: true });
-
-    recovery.promise.then(
-      () => finish(resolve),
-      err => finish(reject, err)
-    );
-
-    if (signal.aborted) cancel();
-  });
-}
-
-// Only opted-in catalogue reads recover from transient failures.
-async function catalogFetch(url, options) {
-  const parent = options.signal;
-  const ctrl = new AbortController();
-
-  const abort = () => ctrl.abort();
-
-  if (parent?.aborted) abort();
-
-  parent?.addEventListener('abort', abort, { once: true });
-
-  const timeout = setTimeout(abort, RECOVERY_TIMEOUT);
-
-  try {
-    // Requests arriving during an existing recovery can share it.
-    if (backendRecovery) {
-      await waitForBackend(ctrl.signal);
-    }
-
-    for (let attempt = 0; ; attempt++) {
-      let response;
-      let serverDelay = 0;
-
-      try {
-        response = await timedFetch(
-          url,
-          options,
-          ctrl.signal
-        );
-
-        if (
-          !TRANSIENT_STATUS.has(response.status) ||
-          attempt === RETRY_DELAYS.length
-        ) {
-          return response;
-        }
-
-        serverDelay = retryAfter(response);
-      } catch (err) {
-        if (
-          ctrl.signal.aborted ||
-          !(err instanceof TypeError) ||
-          attempt === RETRY_DELAYS.length
-        ) {
-          throw err;
-        }
-      }
-
-      // Respect endpoint-specific throttling and avoid rapid retries.
-      const delay = Math.max(
-        RETRY_DELAYS[attempt],
-        serverDelay
-      );
-
-      await wait(delay, ctrl.signal);
-
-      // A healthy backend can still have an unavailable external
-      // catalogue provider. The endpoint retry count remains bounded.
-      await waitForBackend(ctrl.signal);
-    }
-  } catch (err) {
-    if (ctrl.signal.aborted && !parent?.aborted) {
-      throw new Error(
-        'Saturn is taking too long to respond. Please try again.'
-      );
-    }
-
-    throw err;
-  } finally {
-    clearTimeout(timeout);
-    parent?.removeEventListener('abort', abort);
-  }
+  throw new Error('Saturn is taking too long to respond. Please try again.');
 }
 
 export function saveSession(data) {
@@ -330,7 +167,7 @@ async function refresh(token, account) {
 
   if (current !== token) return current;
 
-  const res = await fetch(apiBase + '/api/auth/refresh', {
+  const res = await timedFetch(apiBase + '/api/auth/refresh', {
     method: 'POST',
     credentials: 'include',
   });
@@ -339,18 +176,20 @@ async function refresh(token, account) {
     return currentToken(account);
   }
 
+  const session = await res.json().catch(() => null);
+  if (token !== currentToken(account)) return currentToken(account);
+
   if (!res.ok) {
-    if ([401, 403].includes(res.status)) {
+    const rejected = (res.status === 401 && ['Please log in again.', 'Session expired. Please log in.'].includes(session?.message)) ||
+      (res.status === 403 && session?.message === 'Invalid session.');
+    if (rejected) {
       saveSession(null);
+      throw new Error('Your session expired. Please log in again.');
     }
-
-    throw new Error('Your session expired. Please log in again.');
+    throw new Error('Saturn could not refresh your session. Please try again.');
   }
-
-  const session = await res.json();
-
-  if (token !== currentToken(account)) {
-    return currentToken(account);
+  if (!session?.user?.id || !session.accessToken) {
+    throw new Error('Saturn could not refresh your session. Please try again.');
   }
 
   if (session.user?.id !== account) {
@@ -362,6 +201,38 @@ async function refresh(token, account) {
   saveSession(session);
 
   return session.accessToken;
+}
+
+// Expiry is a scheduling hint only. The API still verifies every JWT.
+function expiring(token) {
+  try {
+    const payload = token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
+    return JSON.parse(atob(payload)).exp * 1000 <= Date.now() + 5000;
+  } catch { return false; }
+}
+
+async function renewAccess(token, account, signal, deadline) {
+  if (signal?.aborted) throw abortError();
+  if (token === currentToken(account) && !refreshing) {
+    const renew = () => refresh(token, account);
+    const task = navigator.locks?.request ? navigator.locks.request('saturn-session', renew) : renew();
+    refreshing = task.finally(() => { refreshing = null; });
+  }
+  if (refreshing) {
+    // Cancel only this caller's wait, never another request's refresh.
+    let timer, abort;
+    try {
+      await Promise.race([refreshing, new Promise((_, reject) => {
+        abort = () => reject(abortError());
+        signal?.addEventListener('abort', abort, { once: true });
+        timer = setTimeout(() => reject(new TypeError('Refresh timed out')), Math.max(0, deadline - Date.now()));
+      })]);
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      clearTimeout(timer);
+    }
+  }
+  return currentToken(account);
 }
 
 // Share a single refresh across concurrent requests.
@@ -386,9 +257,11 @@ export async function api(
 
   const json = body && !(body instanceof FormData);
 
+  const deadline = Date.now() + RECOVERY_TIMEOUT;
+  const budget = { deadline, retries: 0 };
   const request =
     recover && method === 'GET'
-      ? catalogFetch
+      ? (url, options) => catalogFetch(url, options, budget, account)
       : fetch;
 
   const send = access =>
@@ -410,31 +283,11 @@ export async function api(
   let res;
 
   try {
-    res = await send(token);
-
-    if (
-      res.status === 401 &&
-      token &&
-      path !== '/auth/logout'
-    ) {
-      if (
-        token === currentToken(account) &&
-        !refreshing
-      ) {
-        const renew = () => refresh(token, account);
-
-        const task = navigator.locks?.request
-          ? navigator.locks.request('saturn-session', renew)
-          : renew();
-
-        refreshing = task.finally(() => {
-          refreshing = null;
-        });
-      }
-
-      if (refreshing) await refreshing;
-
-      res = await send(currentToken(account));
+    // Renew before sending writes, never replay a mutation.
+    const preflight = token && method !== 'GET' && path !== '/auth/logout' && expiring(token);
+    res = await send(preflight ? await renewAccess(token, account, signal, deadline) : token);
+    if (res.status === 401 && token && method === 'GET') {
+      res = await send(await renewAccess(token, account, signal, deadline));
     }
   } catch (err) {
     if (err instanceof TypeError) {
@@ -446,6 +299,8 @@ export async function api(
     throw err;
   }
 
+  if (signal?.aborted) throw abortError();
+  if (account && method === 'GET') currentToken(account);
   if (res.ok) onHeaders?.(res.headers);
 
   if (
@@ -466,5 +321,7 @@ export async function api(
     );
   }
 
+  if (signal?.aborted) throw abortError();
+  if (account && method === 'GET') currentToken(account);
   return data;
 }

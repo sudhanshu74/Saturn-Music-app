@@ -27,7 +27,9 @@ export function LibraryProvider({ children }) {
   const [releases, setReleases] = useState([]);
   const [chart, setChart] = useState([]);
   const [mixWindow, setMixWindow] = useState(getMixWindow);
-  const [daily, setDaily] = useState([]);
+  const [mix, setMix] = useState(null);
+  const daily = useMemo(() => mix && mix.account === user?.id && mix.window === mixWindow
+    ? mix.songs : [], [mix, user?.id, mixWindow]);
   const [chartError, setChartError] = useState('');
   const [dailyError, setDailyError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -235,7 +237,7 @@ export function LibraryProvider({ children }) {
 
   useEffect(() => {
     setLists([]);
-    setDaily([]);
+    setMix(null);
     setDailyError('');
     close();
   }, [user?.id]);
@@ -327,34 +329,24 @@ export function LibraryProvider({ children }) {
     setDailyLoading(true);
     setDailyError('');
 
-    const timer = setTimeout(() => {
-      api('/songs/daily-mix', {
-        signal: ctrl.signal,
-        recover: true,
-        onPartial: () => {
-          if (!ctrl.signal.aborted) {
-            setDailyError('Some recommendations are unavailable.');
-          }
-        },
+    api('/songs/daily-mix', {
+      signal: ctrl.signal,
+      recover: true,
+      onPartial: () => {
+        if (!ctrl.signal.aborted) setDailyError('Some recommendations are unavailable.');
+      },
+    })
+      .then(data => {
+        if (!ctrl.signal.aborted) setMix({ account: user.id, window: mixWindow, songs: data });
       })
-        .then(data => {
-          if (!ctrl.signal.aborted) setDaily(data);
-        })
-        .catch(err => {
-          if (!ctrl.signal.aborted) {
-            setDaily([]);
-            setDailyError(err.message);
-          }
-        })
-        .finally(() => {
-          if (!ctrl.signal.aborted) setDailyLoading(false);
-        });
-    }, 280);
+      .catch(err => {
+        if (!ctrl.signal.aborted) setDailyError(err.message);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setDailyLoading(false);
+      });
 
-    return () => {
-      clearTimeout(timer);
-      ctrl.abort();
-    };
+    return () => ctrl.abort();
   }, [user?.id, mixWindow, releaseRevision, revision, dailyRetry]);
 
   useEffect(() => {
@@ -502,7 +494,7 @@ export function LibraryProvider({ children }) {
       }))
     );
 
-    setDaily(without);
+    setMix(previous => previous && { ...previous, songs: without(previous.songs) });
 
     ++requestId.current;
     releaseController.current?.abort();
