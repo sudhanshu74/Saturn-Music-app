@@ -1,15 +1,23 @@
 import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { Heart, Pause, Play, X, AudioLines } from 'lucide-react';
+import { artworkUrl } from '../utils/artwork';
 import { mediaUrl } from '../utils/api';
 import { useLibrary } from '../context/LibraryContext';
 
 export function Logo() {
   return <Link to="/" className="logo" aria-label="Saturn home"><img src="/saturnlogo.svg" alt="" />Saturn</Link>;
 }
-export function Artwork({ song, className = '' }) {
-  return <img className={'cover ' + className} src={mediaUrl(song.coverUrl)} alt=""
-    onError={e => { if (!e.currentTarget.src.endsWith('/art/orbit.webp')) e.currentTarget.src = '/art/orbit.webp'; }} />;
+export function Artwork({ song, className = '', size = 300, lazy = false }) {
+  const original = mediaUrl(song.coverUrl);
+  const src = artworkUrl(original, size);
+  return <img key={src} className={'cover ' + className} src={src} alt=""
+    loading={lazy ? 'lazy' : 'eager'} decoding="async"
+    onError={e => {
+      const image = e.currentTarget;
+      if (image.getAttribute('src') === src && src !== original) image.src = original;
+      else if (!image.src.endsWith('/art/orbit.webp')) image.src = '/art/orbit.webp';
+    }} />;
 }
 export function Like({ song }) {
   const { isLiked, toggleLike, libraryMessage } = useLibrary();

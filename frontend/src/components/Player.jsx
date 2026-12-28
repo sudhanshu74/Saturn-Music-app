@@ -114,7 +114,7 @@ export default function Player() {
     </footer>
     {expanded && <Dialog title="Now playing" className="expanded" close={() => setExpanded(false)}>
       <div className="eyebrow">{playing && <Equalizer />}Now playing</div>
-      <Artwork song={song} className={playing ? 'breathing' : ''} />
+      <Artwork song={song} size={600} className={playing ? 'breathing' : ''} />
       <div className="big-meta">
         <div className="track-copy"><h2>{song.title}</h2><small>{song.artist}</small></div>
         <Like song={song} />

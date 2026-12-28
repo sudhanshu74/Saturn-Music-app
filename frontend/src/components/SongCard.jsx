@@ -17,7 +17,7 @@ export default function SongCard({ song, songs, index, playlist, remove, row = f
   if (row) return <div className={'track-row' + (playingHere ? ' current' : '')}>
     <button className="row-main" onClick={() => choose(song, songs)} aria-label={label}>
       <span className="row-index">{playingHere ? <Equalizer /> : index + 1}<Play size={15} fill="currentColor" /></span>
-      <Artwork song={song} />{metadata}
+      <Artwork song={song} size={100} lazy={index >= 8} />{metadata}
     </button>
     <span className="row-genre truncate">{song.genre || song.album}</span>
     <span className="row-time">{song.duration ? clock(song.duration) : '–'}</span>
@@ -27,7 +27,7 @@ export default function SongCard({ song, songs, index, playlist, remove, row = f
 
   return <article style={{ '--i': Math.min(index, 8) }} className={'song-card' + (playingHere ? ' current' : '')}>
     <button className="card-main" onClick={() => choose(song, songs)} aria-label={label}>
-      <div className="art"><Artwork song={song} />
+      <div className="art"><Artwork song={song} lazy={index >= 4} />
         <span className="hover-play"><PlayIcon playing={playingHere} /></span>
         {playingHere && <Equalizer />}
       </div>
