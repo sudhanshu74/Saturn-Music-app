@@ -28,9 +28,8 @@ router.get('/search', async (req, res) => {
 
 router.get('/daily-mix', verifyToken, async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
-  const user = await User.findById(req.user.id).select('recentArtists');
-  if (!user) return res.status(404).json({ message: 'User not found.' });
-  const { songs, partial } = await dailyMix(user);
+  // verifyToken already resolved the active user. Preferences are needed only on snapshot creation.
+  const { songs, partial } = await dailyMix(req.user);
   send(res, songs, partial);
 });
 

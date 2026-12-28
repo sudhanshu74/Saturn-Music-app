@@ -18,6 +18,11 @@ function releases(query, limit = 50) {
 const localCache = new Map();
 const pending = new Map();
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+function remember(key, value, until) {
+  if (localCache.size >= 200) localCache.delete(localCache.keys().next().value);
+  localCache.set(key, { until, value });
+}
+
 async function cached(name, seconds, get) {
   const key = 'saturn:v2:' + music.country + ':' + name;
   const saved = localCache.get(key);
@@ -26,14 +31,21 @@ async function cached(name, seconds, get) {
   const work = (async () => {
     if (redis?.isReady) {
       try {
-        const data = await redis.withAbortSignal(AbortSignal.timeout(1000)).get(key);
-        if (data) return JSON.parse(data);
+        const started = Date.now();
+        const [data, ttl] = await redis.withAbortSignal(AbortSignal.timeout(1000)).eval(
+          "local v=redis.call('GET',KEYS[1]); if v then return {v,redis.call('PTTL',KEYS[1])} end return {false,0}",
+          { keys: [key], arguments: [] }
+        );
+        if (data) {
+          const value = JSON.parse(data);
+          if (ttl > 0) remember(key, value, started + Math.min(ttl, seconds * 1000));
+          return value;
+        }
       } catch { /* Fall through to the provider if Redis is unavailable. */ }
     }
     const value = await get();
     if (value.length) {
-      if (localCache.size >= 200) localCache.delete(localCache.keys().next().value);
-      localCache.set(key, { until: Date.now() + seconds * 1000, value });
+      remember(key, value, Date.now() + seconds * 1000);
       if (redis?.isReady) redis.setEx(key, seconds, JSON.stringify(value)).catch(() => {});
     }
     return value;

@@ -1,4 +1,5 @@
 const Snapshot = require('../models/DailyMix');
+const User = require('../models/User');
 const Song = require('../models/Song');
 const { buildMix, publicFields } = require('./catalog');
 const redis = require('../config/redis');
@@ -27,7 +28,12 @@ async function resolveMix({ items, partial }) {
   return { songs: items.map(item => item.preview ? item : byId.get(item._id)).filter(Boolean), partial };
 }
 
-function createDailyMix({ cache = redis, generate = buildMix, now = Date.now } = {}) {
+async function personalize(user, start) {
+  const profile = user.recentArtists ? user : await User.findById(user.id).select('recentArtists').orFail();
+  return buildMix(profile, start);
+}
+
+function createDailyMix({ cache = redis, generate = personalize, now = Date.now } = {}) {
   const pending = new Map();
   async function load(user, start, id) {
     const key = 'saturn:daily:v1:' + id;
