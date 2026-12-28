@@ -41,7 +41,14 @@ function WelcomeBanner() {
 const homeRowSize = 8;
 
 function HomeLoading() {
-  return <p className="home-empty" role="status">Loading<span className="loading-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></p>;
+  return <div className="home-cards home-skeletons" role="status" aria-label="Loading music">
+    {Array.from({ length: homeRowSize }, (_, index) =>
+      <div className="home-skeleton-card" key={index} aria-hidden="true">
+        <div className="skeleton-art" />
+        <div className="skeleton-title" />
+        <div className="skeleton-artist" />
+      </div>)}
+  </div>;
 }
 
 function HomeRow({ title, to, songs, empty, error, retry, loading }) {

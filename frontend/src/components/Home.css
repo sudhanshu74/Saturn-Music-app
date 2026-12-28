@@ -1,3 +1,4 @@
+
 @font-face {
   font-family: 'Playfair Display';
   src: url('/fonts/playfair-display-latin-700-normal.woff2') format('woff2');
@@ -8,11 +9,14 @@
 .saturn-home {
   container-type: inline-size;
   --tile-gap: clamp(10px, 1.25vw, 22px);
+  --card-padding: 10px;
   margin: 4px calc(clamp(16px, 1.7vw, 32px) - var(--pad)) 0;
 }
+
 @media (min-width: 1100px) {
   .saturn-home { margin: max(4px, 93px - var(--top)) calc(2vw - var(--pad)) 0 calc(1.2vw - var(--pad)); }
 }
+
 .saturn-home .welcome-banner {
   display: grid;
   grid-template: repeat(2, 1fr) / 100%;
@@ -22,6 +26,7 @@
   background: linear-gradient(110deg, #2a2544, #1c192d 55%, #201d34);
   font-family: var(--heading);
 }
+
 .saturn-home .welcome-banner h1 {
   grid-area: 1 / 1 / 3;
   display: grid;
@@ -34,16 +39,19 @@
   word-spacing: .075em;
   white-space: nowrap;
 }
+
 .saturn-home .welcome-banner h1 span:last-child {
   justify-self: end;
   font-weight: 300;
   letter-spacing: -.04em;
   word-spacing: normal;
 }
+
 .saturn-home .welcome-banner strong {
   font-family: 'Playfair Display', Georgia, serif;
   font-weight: 700;
 }
+
 .saturn-home .welcome-banner p {
   grid-area: 2 / 1;
   justify-self: start;
@@ -53,12 +61,14 @@
   line-height: 1.3;
   color: #dbd9ea;
 }
+
 .saturn-home .welcome-actions {
   grid-area: 1 / 1;
   justify-self: end;
   display: flex;
   gap: max(3px, .3cqw);
 }
+
 .saturn-home .welcome-actions :is(a,button) {
   display: flex;
   align-items: center;
@@ -70,13 +80,16 @@
   font-size: max(11px, 1.6cqw);
   text-transform: uppercase;
 }
+
 .saturn-home .welcome-actions button {
   width: max(86px, 17.4cqw);
   padding: max(3px, .48cqw);
   gap: 11%;
   justify-content: flex-end;
 }
+
 .saturn-home .welcome-actions button > svg { width: 49%; }
+
 .saturn-home .welcome-actions span {
   display: grid;
   place-items: center;
@@ -86,28 +99,48 @@
   background: #fcfbff;
   color: #151321;
 }
+
 .saturn-home .welcome-actions span svg { width: 33%; height: auto; }
+
 .saturn-home .welcome-actions :is(a,button:enabled):hover { background: #ffffff12; }
+
 @container (max-width: 520px) {
   .saturn-home .welcome-banner { padding-block: 12px; row-gap: 8px; }
   .saturn-home .welcome-banner h1 { font-size: 7.6cqw; line-height: 1; row-gap: 8px; }
   .saturn-home .welcome-banner h1 span:last-child { font-size: 9.4cqw; }
 }
+
 @container (max-width: 380px) {
   .saturn-home .welcome-banner h1 { font-size: 7.3cqw; }
   .saturn-home .welcome-banner p { font-size: 11px; }
   .saturn-home .welcome-actions :is(a,button) { width: 21cqw; font-size: 10px; height: 36px; }
   .saturn-home .welcome-actions button { width: 23cqw; gap: 6%; }
 }
-.saturn-home .home-row { margin-top: clamp(14px, 1.25vw, 24px); }
-.saturn-home .welcome-banner + .home-row { margin-top: 11px; }
+
+.saturn-home .home-row {
+  margin-top: clamp(14px, 1.25vw, 24px);
+}
+
+.saturn-home .welcome-banner + .home-row {
+  margin-top: 11px;
+}
+
 .saturn-home .home-row h2 {
   margin: 0 0 5px;
   font: 700 clamp(19px, 1.55vw, 28px)/1.2 var(--heading);
   letter-spacing: -.03em;
 }
-.saturn-home h2 a:hover { color: var(--accent); }
-.saturn-home .home-empty { font-size: 14px; padding-block: 5px; color: var(--soft); }
+
+.saturn-home h2 a:hover {
+  color: var(--accent);
+}
+
+.saturn-home .home-empty {
+  font-size: 14px;
+  padding-block: 5px;
+  color: var(--soft);
+}
+
 .saturn-home .home-cards {
   display: grid;
   grid-auto-flow: column;
@@ -122,37 +155,118 @@
   display: none;
 }
 
+/* Padded homepage card container */
 .saturn-home .song-card {
+  box-sizing: border-box;
   scroll-snap-align: start;
+  padding: var(--card-padding);
+  border-radius: 10px;
+  transition: background-color .2s ease;
 }
-.saturn-home .art { border-radius: 9px; margin: 0; }
-.saturn-home .card-main { border-radius: 9px; }
-.saturn-home .track-copy {
-  position: absolute;
-  inset: auto 0 0;
-  border-radius: 0 0 9px 9px;
-  background: linear-gradient(transparent, #080612f2 43%);
-  padding: 22px 7px 6px;
-  pointer-events: none;
+
+.saturn-home .art {
+  border-radius: 9px;
+  margin: 0;
 }
-.saturn-home .track-copy strong { font-size: 12px; line-height: 16px; }
-.saturn-home .track-copy small { font-size: 11px; line-height: 15px; margin: 0; color: #e2ddea; }
-.saturn-home .song-card .more, .saturn-home .hover-play {
-  top: 6px;
+
+.saturn-home .card-main {
+  border-radius: 9px;
+}
+
+/* Permanently visible song metadata */
+.saturn-home .song-card .track-copy {
+  position: static;
+  padding: 8px 0 0;
+}
+
+.saturn-home .track-copy strong {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.saturn-home .track-copy small {
+  font-size: 12px;
+  line-height: 16px;
+  margin: 2px 0 0;
+  color: var(--soft);
+}
+
+/* Three-dot options menu */
+.saturn-home .song-card .more {
+  top: calc(var(--card-padding) + 6px);
   bottom: auto;
-  right: 6px;
+  right: calc(var(--card-padding) + 6px);
   width: 28px;
   height: 28px;
+  color: white;
+  background: #100c20b8;
 }
-.saturn-home .song-card .more { color: white; background: #100c20b8; }
-.saturn-home .hover-play { left: 6px; right: auto; }
-.saturn-home .hover-play svg { width: 14px; }
-.saturn-home .art .equalizer { bottom: auto; top: 6px; left: 6px; height: 28px; }
-.saturn-home .song-card:is(:hover,:focus-within) .equalizer { opacity: 0; }
+
+/* Preserve the original currently playing equalizer */
+.saturn-home .art .equalizer {
+  bottom: auto;
+  top: 6px;
+  left: 6px;
+  height: 28px;
+}
+
+.saturn-home .song-card.current .equalizer {
+  opacity: 1;
+}
+
+/* Prevent artwork zoom and darkening */
+.saturn-home .song-card:is(:hover,:focus-within) .art img {
+  transform: none;
+  filter: none;
+}
+
+/* Floating play icon for inactive tracks */
+.saturn-home .song-card .hover-play {
+  top: auto;
+  left: auto;
+  right: 9px;
+  bottom: 9px;
+  width: 44px;
+  height: 44px;
+  background: var(--accent);
+  color: #130c21;
+  box-shadow: 0 5px 15px #0005;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity .2s ease, transform .2s ease;
+}
+
+.saturn-home .song-card .hover-play svg {
+  width: 19px;
+  height: 19px;
+}
+
+/* Never replace the playing equalizer with a pause overlay */
+.saturn-home .song-card.current .hover-play {
+  display: none;
+}
+
+/* Desktop hover interactions */
 @media (hover: hover) and (pointer: fine) {
-  .saturn-home .song-card :is(.track-copy,.more) { opacity: 0; transition: opacity .2s; }
-  .saturn-home .song-card:is(:hover,:focus-within) :is(.track-copy,.more) { opacity: 1; }
+  .saturn-home .song-card:is(:hover,:focus-within) {
+    background-color: #ffffff0d;
+  }
+
+  .saturn-home .song-card:not(.current):is(:hover,:focus-within) .hover-play {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .saturn-home .song-card .more {
+    opacity: 0;
+    transition: opacity .2s;
+  }
+
+  .saturn-home .song-card:is(:hover,:focus-within) .more {
+    opacity: 1;
+  }
 }
+
 @media (max-width: 1199px) {
   .saturn-home .home-cards {
     grid-template-columns: none;
@@ -164,33 +278,101 @@
     margin: -4px;
     padding: 4px;
   }
-  .saturn-home .song-card { scroll-snap-align: start; scroll-margin-left: 4px; }
-}
-@media (max-width: 650px) {
-  .saturn-home { margin: 0; --tile-gap: 11px; }
-  .saturn-home .home-cards { grid-auto-columns: clamp(122px, 35vw, 160px); scrollbar-width: none; }
-  .saturn-home .home-row { margin-top: 18px; }
-  .saturn-home .home-row h2 { margin-bottom: 7px; }
-}
-@media (hover: none) {
-  .saturn-home .hover-play { display: none; }
+
+  .saturn-home .song-card {
+    scroll-snap-align: start;
+    scroll-margin-left: 4px;
+  }
 }
 
-/* Homepage loading and retry feedback */
-.saturn-home .loading-dots { display: inline-flex; white-space: nowrap; }
-.saturn-home .loading-dots span { animation: saturn-loading-dot 1.4s infinite; }
-.saturn-home .loading-dots span:nth-child(2) { animation-delay: .2s; }
-.saturn-home .loading-dots span:nth-child(3) { animation-delay: .4s; }
-@keyframes saturn-loading-dot {
-  0%, 60%, 100% { opacity: .25; }
-  30% { opacity: 1; }
+@media (max-width: 650px) {
+  .saturn-home {
+    margin: 0;
+    --tile-gap: 11px;
+    --card-padding: 6px;
+  }
+
+  .saturn-home .home-cards {
+    grid-auto-columns: clamp(122px, 35vw, 160px);
+    scrollbar-width: none;
+  }
+
+  .saturn-home .home-row {
+    margin-top: 18px;
+  }
+
+  .saturn-home .home-row h2 {
+    margin-bottom: 7px;
+  }
 }
+
+@media (hover: none) {
+  .saturn-home .hover-play {
+    display: none;
+  }
+}
+
+/* Homepage skeleton loading and retry feedback */
+.saturn-home .home-skeletons {
+  overflow: hidden;
+}
+
+.saturn-home .home-skeleton-card {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--card-padding);
+  border-radius: 10px;
+}
+
+.saturn-home :is(.skeleton-art,.skeleton-title,.skeleton-artist) {
+  background: linear-gradient(110deg, #24212d 25%, #35313f 48%, #24212d 72%);
+  background-size: 250% 100%;
+  animation: saturn-skeleton 1.8s ease-in-out infinite;
+}
+
+.saturn-home .skeleton-art {
+  aspect-ratio: 1;
+  border-radius: 9px;
+}
+
+.saturn-home .skeleton-title {
+  width: 78%;
+  height: 12px;
+  margin: 11px 0 0;
+  border-radius: 4px;
+}
+
+.saturn-home .skeleton-artist {
+  width: 55%;
+  height: 10px;
+  margin: 8px 0 3px;
+  border-radius: 4px;
+}
+
+@keyframes saturn-skeleton {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
 .saturn-home .catalog-note .text-link {
   flex-shrink: 0;
   white-space: nowrap;
   overflow-wrap: normal;
   word-break: normal;
 }
+
+/* Reduced-motion accessibility */
 @media (prefers-reduced-motion: reduce) {
-  .saturn-home .loading-dots span { animation: none; }
+  .saturn-home :is(.skeleton-art,.skeleton-title,.skeleton-artist) {
+    animation: none;
+  }
+
+  .saturn-home .song-card,
+  .saturn-home .song-card .hover-play {
+    transition: none;
+  }
+
+  .saturn-home .song-card .hover-play {
+    transform: none;
+  }
 }
