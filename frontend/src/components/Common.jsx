@@ -12,11 +12,13 @@ export function Artwork({ song, className = '' }) {
     onError={e => { if (!e.currentTarget.src.endsWith('/art/orbit.webp')) e.currentTarget.src = '/art/orbit.webp'; }} />;
 }
 export function Like({ song }) {
-  const { isLiked, toggleLike } = useLibrary();
+  const { isLiked, toggleLike, libraryMessage } = useLibrary();
   const liked = isLiked(song);
-  const label = liked ? 'Remove from Liked Songs' : 'Add to Liked Songs';
+  const unknown = liked === null;
+  const label = unknown ? libraryMessage : liked ? 'Remove from Liked Songs' : 'Add to Liked Songs';
   return <button className={'icon ' + (liked ? 'active' : '')} onClick={() => toggleLike(song)}
-    aria-pressed={liked} aria-label={label} title={label}><Heart fill={liked ? 'currentColor' : 'none'} /></button>;
+    disabled={unknown} aria-pressed={unknown ? undefined : liked}
+    aria-label={label} title={label}><Heart fill={liked ? 'currentColor' : 'none'} /></button>;
 }
 export function PlayIcon({ playing, size = 18 }) {
   const Icon = playing ? Pause : Play;

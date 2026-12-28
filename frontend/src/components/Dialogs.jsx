@@ -7,7 +7,8 @@ import { useLibrary } from '../context/LibraryContext';
 
 export default function Dialogs() {
   const { modal, setModal, close, guarded, playlists, createPlaylist, deletePlaylist,
-    changePlaylist, isLiked, toggleLike, create, notify } = useLibrary();
+    changePlaylist, isLiked, toggleLike, create, notify, libraryUnavailable,
+    libraryMessage, playlistError, playlistLoading, retryFailedCatalog } = useLibrary();
   const navigate = useNavigate();
   const { user } = useContext(AuthContext);
   const { type, song, playlist } = modal;
@@ -34,24 +35,29 @@ export default function Dialogs() {
       <Link className="primary wide" to="/auth" onClick={close}>Log in</Link>
       <Link className="outline wide" to="/auth?mode=signup" onClick={close}>Sign up free</Link>
     </>}
+    {libraryUnavailable && ['song', 'add', 'create', 'delete'].includes(type) && <p className="status" role="status">
+      {libraryMessage}{!playlistLoading && playlistError && <> <button type="button" className="text-link" onClick={retryFailedCatalog}>Retry</button></>}
+    </p>}
     {type === 'song' && <div className="action-list">
-      <button onClick={() => toggleLike(song)}><Heart />{isLiked(song) ? 'Remove from Liked Songs' : 'Like song'}</button>
-      <button onClick={() => guarded(() => setModal({ type: 'add', song }))}><ListPlus />Add to playlist</button>
+      <button disabled={libraryUnavailable} onClick={() => toggleLike(song)}><Heart />
+        {libraryUnavailable ? 'Liked Songs unavailable' : isLiked(song) ? 'Remove from Liked Songs' : 'Like song'}</button>
+      <button disabled={libraryUnavailable} onClick={() => guarded(() => setModal({ type: 'add', song }))}><ListPlus />Add to playlist</button>
       <button onClick={() => { close(); navigate('/search?q=' + encodeURIComponent(song.artist)); }}><Music2 />More from this artist</button>
       {song.trackUrl?.startsWith('https://music.apple.com/') && <a href={song.trackUrl} target="_blank" rel="noreferrer"><ExternalLink />Open track link</a>}
-      {playlist && <button disabled={busy} className="danger-text" onClick={() => perform(() => changePlaylist(playlist, song, true))}><Trash2 />Remove from playlist</button>}
+      {playlist && <button disabled={busy || libraryUnavailable} className="danger-text" onClick={() => perform(() => changePlaylist(playlist, song, true))}><Trash2 />Remove from playlist</button>}
     </div>}
     {type === 'add' && <div className="action-list">
-      <button onClick={() => create(song)}><Plus />New playlist</button>
+      <button disabled={libraryUnavailable} onClick={() => create(song)}><Plus />New playlist</button>
       {playlists.map(p => {
         const added = p.songs.some(s => s._id === song._id);
-        return <button key={p._id} disabled={added || busy} onClick={() => perform(() => changePlaylist(p, song))}>
+        return <button key={p._id} disabled={added || busy || libraryUnavailable} onClick={() => perform(() => changePlaylist(p, song))}>
           {added ? <Check /> : <ListMusic />}<span className="truncate">{p.name}</span>
         </button>;
       })}
     </div>}
     {type === 'create' && <form onSubmit={e => {
       e.preventDefault();
+      if (libraryUnavailable || busy) return;
       perform(async () => {
         const p = await createPlaylist(name.trim());
         if (song) await changePlaylist(p, song);
@@ -59,11 +65,11 @@ export default function Dialogs() {
       });
     }}>
       <label>Playlist name<input autoFocus required maxLength={80} value={name} onChange={e => setName(e.target.value)} placeholder="My playlist" /></label>
-      <button disabled={!name.trim() || busy} className="primary wide">Create playlist</button>
+      <button disabled={!name.trim() || busy || libraryUnavailable} className="primary wide">Create playlist</button>
     </form>}
     {type === 'delete' && <>
       <p>Delete “{playlist.name}” from {user.username}’s library? This cannot be undone.</p>
-      <button className="danger wide" disabled={busy} onClick={() => perform(async () => { await deletePlaylist(playlist._id); navigate('/playlists'); })}>Delete playlist</button>
+      <button className="danger wide" disabled={busy || libraryUnavailable} onClick={() => perform(async () => { await deletePlaylist(playlist._id); navigate('/playlists'); })}>Delete playlist</button>
     </>}
     {type === 'remove' && <>
       <p>This will remove the track from Saturn and everyone’s playlists. This cannot be undone.</p>

@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
-  ChevronRight, ListMusic, Plus, ArrowRight, Trash2,
+  ChevronRight, ListMusic, Plus, ArrowRight, ArrowLeft, Trash2,
   Search, Heart, ListPlus, History, Radio, Play,
 } from 'lucide-react';
 import { api } from '../utils/api';
@@ -64,7 +64,7 @@ function HomeRow({ title, to, songs, empty, error, retry, loading }) {
 
 function Home() {
   const { user } = useContext(AuthContext);
-  const { daily, chart, releases, loading, dailyLoading, releaseLoading, dailyError, chartError, releaseError, refreshCatalog, syncReleases } = useLibrary();
+  const { daily, chart, releases, loading, dailyLoading, releaseLoading, dailyError, chartError, releaseError, retryFailedCatalog } = useLibrary();
   // Keep the server's personalized order. Guests use the same discovery pool,
   // starting beyond the tracks already visible in Trending.
   const personalized = user && daily.length > 0;
@@ -76,11 +76,11 @@ function Home() {
   return <div className="saturn-home">
     <WelcomeBanner />
     <HomeRow title="Daily Mix" to={personalized ? '/daily' : undefined} songs={suggestions}
-      loading={mixLoading} empty="No tracks available yet." error={mixError} retry={refreshCatalog} />
+      loading={mixLoading} empty="No tracks available yet." error={mixError} retry={retryFailedCatalog} />
     <HomeRow title="Trending Now" to="/trending" songs={chart}
-      loading={loading} empty="No chart available yet." error={chartError} retry={refreshCatalog} />
+      loading={loading} empty="No chart available yet." error={chartError} retry={retryFailedCatalog} />
     <HomeRow title="Artist Originals" to="/releases" songs={originals}
-      loading={releaseLoading} empty="No artist uploads yet." error={releaseError} retry={syncReleases} />
+      loading={releaseLoading} empty="No artist uploads yet." error={releaseError} retry={retryFailedCatalog} />
   </div>;
 }
 
@@ -174,18 +174,22 @@ function Collection({ title, songs, playlist, children, row = false, label, empt
 }
 
 function Playlists() {
-  const { playlists, create } = useLibrary();
+  const { playlists, create, playlistError, playlistLoading, libraryUnavailable,
+    libraryMessage, retryFailedCatalog } = useLibrary();
   return <>
     <div className="page-heading">
       <h1 className="page-title">Playlists</h1>
-      <button className="primary" onClick={() => create()}><Plus size={18} />New playlist</button>
+      <button className="primary" disabled={libraryUnavailable}
+        title={libraryUnavailable ? libraryMessage : undefined} onClick={() => create()}><Plus size={18} />New playlist</button>
     </div>
+    {playlistLoading && <div className="status" role="status">Loading your library…</div>}
+    {!playlistLoading && <Retry message={playlistError} action={retryFailedCatalog} />}
     {playlists.length ? <div className="cards">
       {playlists.map(p => <Link key={p._id} className="playlist-card" to={'/playlist/' + p._id}>
-        <div className="art">{p.songs.length ? <Artwork song={p.songs[0]} /> : <ListMusic size={42} />}</div>
+        <div className="art"><ListMusic size={42} /></div>
         <strong>{p.name}</strong><small>{count(p.songs.length)}</small>
       </Link>)}
-    </div> : <Empty title="Create your first playlist" icon={ListPlus}>Add songs from the ••• menu on any track.</Empty>}
+    </div> : !libraryUnavailable && <Empty title="Create your first playlist" icon={ListPlus}>Add songs from the ••• menu on any track.</Empty>}
   </>;
 }
 
@@ -193,17 +197,23 @@ export default function MainContent() {
   const { pathname, search } = useLocation();
   const { user } = useContext(AuthContext);
   const { recent, queue } = useAudio();
-  const { playlists, likes, releases, daily, chart, releaseError, syncReleases,
-    chartError, dailyError, loading, mixes, genres, refreshCatalog } = useLibrary();
+  const { playlists, likes, releases, daily, chart, releaseError,
+    chartError, dailyError, loading, mixes, genres, retryFailedCatalog,
+    playlistError, playlistLoading, libraryUnavailable } = useLibrary();
   const [, page, id] = pathname.split('/');
   const playlist = playlists.find(p => p._id === id);
   const fresh = releases.length > 0 && <Section title="New releases" to="/releases"><Tracks shelf songs={releases} /></Section>;
   const trending = chart.length > 0 && <Section title="Trending now" to="/trending"><Tracks shelf songs={chart} /></Section>;
   const failures = <>
-    <Retry message={chartError} action={refreshCatalog} />
-    <Retry message={releaseError} action={syncReleases} />
+    <Retry message={chartError} action={retryFailedCatalog} />
+    <Retry message={releaseError} action={retryFailedCatalog} />
   </>;
   const waiting = <div className="status" role="status">Loading music…</div>;
+  const libraryWaiting = title => <>
+    <h1 className="page-title">{title}</h1>
+    {playlistLoading ? <div className="status" role="status">Loading your library…</div>
+      : <Retry message={playlistError} action={retryFailedCatalog} />}
+  </>;
 
   if (!user && ['playlist', 'playlists', 'liked', 'daily'].includes(page)) {
     return <Empty icon={Heart} title="Your library awaits">
@@ -214,20 +224,29 @@ export default function MainContent() {
   }
   switch (page) {
     case 'search': return <Results query={new URLSearchParams(search).get('q') || ''} />;
-    case 'liked': return <Collection title="Liked Songs" icon={Heart} songs={likes} empty="Tap the heart on a track to save it" row />;
+    case 'liked': return libraryUnavailable ? libraryWaiting('Liked Songs')
+      : <Collection title="Liked Songs" icon={Heart} songs={likes} empty="Tap the heart on a track to save it" row />;
     case 'recent': return <Collection title="Recently Played" icon={History} songs={recent} empty="Play a song to start your history" row />;
     case 'playlists': return <Playlists />;
-    case 'playlist': return playlist
-      ? <Collection title={playlist.name} songs={playlist.songs} label="Playlist" playlist={playlist} row empty="Use the ••• menu to add tracks" />
-      : <Link to="/playlists" className="text-link">Back to playlists</Link>;
+    case 'playlist': return <>
+      <Link to="/playlists" className="text-link playlist-back">
+        <ArrowLeft size={16} aria-hidden="true" />
+        Back to playlists
+      </Link>
+      {libraryUnavailable ? libraryWaiting('Playlist') : playlist
+        ? <Collection title={playlist.name} songs={playlist.songs} label="Playlist" playlist={playlist} row empty="Use the ••• menu to add tracks" />
+        : <Empty title="Playlist not found" icon={ListMusic}>
+            This playlist may have been deleted.
+          </Empty>}
+    </>;
     case 'queue': return <Collection title="Play queue" songs={queue} row />;
     case 'trending':
     case 'charts': return <>
-      <Retry message={chartError} action={refreshCatalog} />
+      <Retry message={chartError} action={retryFailedCatalog} />
       {loading && !chart.length ? waiting : <Collection title="Trending now" songs={chart} row />}
     </>;
     case 'daily': return <>
-      <Retry message={dailyError} action={refreshCatalog} />
+      <Retry message={dailyError} action={retryFailedCatalog} />
       <Collection title="Your Daily Mix" songs={daily} />
     </>;
     case 'mix': {
@@ -244,7 +263,7 @@ export default function MainContent() {
     }
     case 'releases': return <>
       <Collection title="New releases" songs={releases} empty="No releases yet" icon={Radio} />
-      <Retry message={releaseError} action={syncReleases} />
+      <Retry message={releaseError} action={retryFailedCatalog} />
     </>;
     case 'explore': return <>
       <h1 className="page-title">Explore</h1>

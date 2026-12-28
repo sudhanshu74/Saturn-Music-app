@@ -1,10 +1,10 @@
 import { useContext, useEffect } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { House, Compass, TrendingUp, Heart, History, ListMusic, Plus, X, ArrowUpRight, Disc3, AudioLines } from 'lucide-react';
+import { House, Compass, TrendingUp, Heart, History, ListMusic, Plus, X, ArrowUpRight, AudioLines } from 'lucide-react';
 import { useLibrary } from '../context/LibraryContext';
 import { AuthContext } from '../context/AuthContext';
-import { Logo, Artwork } from './Common';
+import { Logo } from './Common';
 
 function Waves() {
   return <svg className="waves" viewBox="0 0 220 86" preserveAspectRatio="none" aria-hidden="true">
@@ -22,9 +22,8 @@ function Item({ icon: Icon, path, children, onClick }) {
 }
 
 export default function Sidebar() {
-  const { playlists, create, menu, setMenu } = useLibrary();
+  const { create, menu, setMenu } = useLibrary();
   const { user } = useContext(AuthContext);
-  const { pathname } = useLocation();
   const artist = user?.role === 'artist';
   useEffect(() => {
     function dismiss(e) { if (e.key === 'Escape' || window.innerWidth > 800) setMenu(false); }
@@ -53,9 +52,6 @@ export default function Sidebar() {
           <Item icon={ListMusic} path="/playlists">Playlists</Item>
           <button className="icon" title="Create playlist" aria-label="Create playlist" onClick={() => create()}><Plus size={17} /></button>
         </div>
-        {playlists.map(p => <Link className={'collection ' + (pathname === '/playlist/' + p._id ? 'active' : '')} key={p._id} to={'/playlist/' + p._id}>
-          {p.songs.length ? <Artwork song={p.songs[0]} /> : <Disc3 size={20} />}<span className="truncate">{p.name}</span>
-        </Link>)}
       </nav>
       <Link className="artist-promo" to="/studio" onClick={() => setMenu(false)}>
         <Waves />

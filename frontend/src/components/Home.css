@@ -354,11 +354,27 @@
   to { background-position: -100% 0; }
 }
 
-.saturn-home .catalog-note .text-link {
+.saturn-home .catalog-note .text-link,
+.catalog-note .text-link,
+.status button.text-link {
   flex-shrink: 0;
   white-space: nowrap;
   overflow-wrap: normal;
   word-break: normal;
+}
+
+.playlist-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  font-size: 14px;
+  font-weight: 500;
+  width: fit-content;
+}
+
+.playlist-back:hover {
+  text-decoration: underline;
 }
 
 /* Reduced-motion accessibility */
