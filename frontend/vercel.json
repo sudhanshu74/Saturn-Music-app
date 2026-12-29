@@ -1,4 +1,8 @@
 {
+  "fluid": true,
+  "functions": {
+    "api/wake.js": { "maxDuration": 120 }
+  },
   "rewrites": [
     {
       "source": "/(.*)",
