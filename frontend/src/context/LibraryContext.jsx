@@ -140,7 +140,6 @@ export function LibraryProvider({ children }) {
     api('/songs/trending', {
       signal: ctrl.signal,
       auth: false,
-      recover: true,
     })
       .then(data => {
         if (!ctrl.signal.aborted) setChart(data);
@@ -171,7 +170,6 @@ export function LibraryProvider({ children }) {
     return api('/releases', {
       auth: false,
       signal: ctrl.signal,
-      recover: true,
     })
       .then(data => {
         if (id !== requestId.current || ctrl.signal.aborted) return;
@@ -258,7 +256,6 @@ export function LibraryProvider({ children }) {
 
     api('/playlists', {
       signal: ctrl.signal,
-      recover: true,
     })
       .then(data => {
         if (!current()) return;
@@ -331,7 +328,6 @@ export function LibraryProvider({ children }) {
 
     api('/songs/daily-mix', {
       signal: ctrl.signal,
-      recover: true,
       onPartial: () => {
         if (!ctrl.signal.aborted) setDailyError('Some recommendations are unavailable.');
       },

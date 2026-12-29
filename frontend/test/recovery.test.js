@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import { api } from '../src/utils/api.js';
 
 const flush = () => new Promise(setImmediate);
-const read = (path = '/songs/trending', extra) => api(path, { auth: false, recover: true, ...extra });
+const read = (path = '/songs/trending', extra) => api(path, { auth: false, ...extra });
 const reply = (status = 200, headers) => Response.json([], { status, headers });
 let calls;
 beforeEach(t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
-  t.mock.method(Math, 'random', () => 0);
   calls = [];
 });
 function respond(t, send) {
@@ -22,60 +21,6 @@ test('direct success', async t => {
   respond(t, () => reply());
   await read();
   assert.equal(calls.length, 1);
-});
-for (const status of [429, 502, 503, 504, 'network']) {
-  test('independent retry after ' + status + ' even with unreachable health', async t => {
-    respond(t, url => {
-      if (url.endsWith('health')) return reply(429);
-      if (calls.length > 1) return reply();
-      if (status === 'network') throw new TypeError('network');
-      return reply(status);
-    });
-    const failed = read();
-    await flush();
-    await read('/releases');
-    t.mock.timers.tick(1500);
-    await failed;
-    assert.deepEqual(calls, ['/api/songs/trending','/api/releases','/api/songs/trending']);
-  });
-}
-test('Retry-After seconds and HTTP dates', async t => {
-  respond(t, () => calls.length === 3 ? reply() : reply(429, {
-    'Retry-After': calls.length === 1 ? '6' : new Date(Date.now() + 6000).toUTCString(),
-  }));
-  const task = read();
-  for (const n of [1,2]) {
-    await flush();
-    t.mock.timers.tick(5999);
-    assert.equal(calls.length, n);
-    t.mock.timers.tick(1);
-  }
-  await task;
-});
-test('cancel during backoff', async t => {
-  respond(t, () => reply(503));
-  const ctrl = new AbortController();
-  const task = read(undefined, { signal: ctrl.signal });
-  await flush();
-  ctrl.abort();
-  await assert.rejects(task, { name: 'AbortError' });
-  assert.equal(calls.length, 1);
-});
-test('deadline rejects excess delay and manual retry starts independently', async t => {
-  respond(t, () => calls.length === 1 ? reply(429, { 'Retry-After': '360' }) : reply());
-  await assert.rejects(read(), /too long/);
-  await read();
-  assert.equal(calls.length, 2);
-});
-test('finite attempt budget', async t => {
-  respond(t, () => reply(503));
-  const done = assert.rejects(read());
-  for (const delay of [1500,4000,9000,16000,25000,32000,32000]) {
-    await flush();
-    t.mock.timers.tick(delay);
-  }
-  await done;
-  assert.equal(calls.length, 8);
 });
 test('permanent failures and mutation failures do not enter backoff', async t => {
   respond(t, () => reply([400,401,403,503][calls.length-1]));
@@ -122,27 +67,6 @@ test('401 does not replay writes and expired tokens renew before a write', async
   assert.deepEqual(calls.slice(1), ['/api/auth/refresh', '/api/playlists']);
 });
 
-test('an HTML wake page does not end a JSON read', async t => {
-  respond(t, () => calls.length === 1 ? new Response('<html/>', { headers: { 'Content-Type': 'text/html' } }) : reply());
-  const result = read();
-  await flush();
-  t.mock.timers.tick(1500);
-  assert.deepEqual(await result, []);
-});
-
-test('a refresh replay shares the same seven transient retries', async t => {
-  session(t);
-  respond(t, url => url.endsWith('/refresh') ?
-    Response.json({ user: { id: 'a' }, accessToken: 'new' }) : reply(calls.length === 2 ? 401 : 503));
-  const done = assert.rejects(read('/playlists', { auth: true }));
-  for (const delay of [1500,4000,9000,16000,25000,32000,32000]) {
-    await flush();
-    t.mock.timers.tick(delay);
-  }
-  await done;
-  assert.equal(calls.filter(url => url.endsWith('/playlists')).length, 9);
-});
-
 test('only a recognized session rejection clears the account', async t => {
   const store = session(t);
   const replies = [reply(403), reply(), Response.json({ message: 'Invalid session.' }, { status: 403 })];
@@ -153,4 +77,60 @@ test('only a recognized session rejection clears the account', async t => {
   }
   await assert.rejects(read('/playlists', { auth: true }), /expired/);
   assert.equal(store.has('saturn_token'), false);
+});
+
+for (const failure of [429, 502, 503, 504, 'network', 'html']) {
+  test('only explicit Retry repeats a failed read after ' + failure, async t => {
+    respond(t, () => {
+      if (calls.length > 1) return reply();
+      if (failure === 'network') throw new TypeError('offline');
+      if (failure === 'html') return new Response('<html/>', { headers: { 'Content-Type': 'text/html' } });
+      return reply(failure, { 'Retry-After': '60' });
+    });
+    await assert.rejects(read());
+    t.mock.timers.tick(240000);
+    assert.equal(calls.length, 1);
+    await read();
+    assert.deepEqual(calls, ['/api/songs/trending', '/api/songs/trending']);
+  });
+}
+
+test('slow native read remains pending past the old deadline without blocking peers', async t => {
+  let finish;
+  respond(t, url => url.endsWith('/releases') ? new Promise(resolve => { finish = resolve; }) : reply());
+  const slow = read('/releases');
+  await read();
+  t.mock.timers.tick(240000);
+  finish(reply());
+  await slow;
+  assert.equal(calls.length, 2);
+});
+
+test('caller cancellation reaches the native fetch', async t => {
+  const ctrl = new AbortController();
+  respond(t, (_, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  const request = read('/releases', { signal: ctrl.signal });
+  ctrl.abort();
+  await assert.rejects(request, { name: 'AbortError' });
+  assert.equal(calls.length, 1);
+});
+
+test('cancelling one waiter does not cancel the shared session refresh', async t => {
+  session(t);
+  const ctrl = new AbortController();
+  let finish;
+  respond(t, (url, opts) => url.endsWith('/refresh') ? new Promise(resolve => { finish = resolve; }) :
+    reply(opts.headers.Authorization === 'Bearer new' ? 200 : 401));
+  const cancelled = read('/playlists', { auth: true, signal: ctrl.signal });
+  const peer = read('/songs/daily-mix', { auth: true });
+  await flush();
+  ctrl.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  t.mock.timers.tick(240000);
+  finish(Response.json({ accessToken: 'new', user: { id: 'a' } }));
+  await peer;
+  assert.equal(calls.filter(path => path.endsWith('/refresh')).length, 1);
+  assert.equal(calls.filter(path => path.endsWith('/playlists')).length, 1);
 });
