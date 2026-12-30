@@ -161,4 +161,4 @@ async function admit(session, { account, limit }) {
   }
 }
 
-module.exports = { CapacityError, verifier, prepare, admit, policy, ceiling, cloudReport, imageReport, MAX_BYTES };
+module.exports = { CapacityError, verifier, prepare, admit, policy, ceiling, cloudReport, imageReport };

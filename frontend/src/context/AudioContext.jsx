@@ -4,7 +4,7 @@ import { setSource, startPlayback, stopPlayback } from '../utils/protectedPlayba
 import { storedTracks } from '../utils/music';
 import { AuthContext } from './AuthContext';
 
-export const AudioContext = createContext();
+const AudioContext = createContext();
 export const useAudio = () => useContext(AudioContext);
 
 export function AudioProvider({ children }) {

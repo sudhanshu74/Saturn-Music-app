@@ -1,5 +1,6 @@
 node_modules/
 dist/
+frontend/**/dist-ssr/
 .env*
 !.env.example
 .saturn-demo/
