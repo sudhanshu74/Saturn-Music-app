@@ -8,8 +8,8 @@ const emailService = require('../services/emailService');
 const { verifyToken } = require('../middleware/authMiddleware');
 const router = express.Router();
 const sessions = require('../services/sessions');
-const { createChallenges, redisStore, ChallengeError, digest } = require('../services/signupOtp');
-const signup = createChallenges(redisStore(require('../config/redis')));
+const { createChallenges, ChallengeError, digest } = require('../services/signupOtp');
+const signup = createChallenges();
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, max: 10, skipSuccessfulRequests: true,
@@ -57,7 +57,7 @@ function challengeRoute(handler) {
   return async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      await handler(req, res, req.app.locals.signupChallenges || signup);
+      await handler(req, res, signup);
     } catch (error) {
       if (error instanceof ChallengeError) return res.status(error.status).json({ message: error.message });
       res.status(503).json({ message: 'Verification unavailable. Please try again later.' });

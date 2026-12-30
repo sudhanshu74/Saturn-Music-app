@@ -1,16 +1,9 @@
 const crypto = require('node:crypto');
+const SignupChallenge = require('../models/SignupChallenge');
 
 const lifetime = 15 * 60_000;
 const cooldown = 60_000;
-// Only the writer that observed this exact state may commit. Redis enforces
-// expiry even if the process pauses between reading and consuming a code.
-const CAS = `
-local old = redis.call('GET', KEYS[1]) or ''
-if old ~= ARGV[1] then return 0 end
-local now = redis.call('TIME')
-if tonumber(ARGV[3]) <= now[1]*1000 + math.floor(now[2]/1000) then return -1 end
-redis.call('SET', KEYS[1], ARGV[2], 'PXAT', ARGV[4])
-return 1`;
+const writeConcern = { w: 'majority' };
 
 class ChallengeError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -22,54 +15,46 @@ function digest(...parts) {
   return crypto.createHmac('sha256', key).update(JSON.stringify(parts)).digest('hex');
 }
 
-function redisStore(client) {
-  function connection() {
-    if (!client?.isReady) throw unavailable();
-    return client.withAbortSignal(AbortSignal.timeout(2000));
-  }
-  return {
-    get: key => connection().get(key),
-    swap: (key, old, next, expiry, retainUntil) => connection().eval(CAS, {
-      keys: [key], arguments: [old ?? '', next, String(expiry), String(retainUntil)],
-    }),
-  };
+// Require an unexpired challenge on both read and conditional write. MongoDB's
+// clock also fences writes delayed past expiry. TTL is only for reclamation.
+function live(time) {
+  return { expires: { $gt: new Date(time) }, $expr: { $gt: ['$expires', '$$NOW'] } };
 }
 
-// Explicit loopback demo and isolated tests only. Never a Redis outage fallback.
-function demoStore(now = Date.now) {
-  const entries = new Map();
-  function get(key) {
-    const item = entries.get(key);
-    return item?.expiry > now() ? item.value : null;
-  }
-  return { get, swap(key, old, next, expiry, retainUntil) {
-    if (get(key) !== old) return 0;
-    if (expiry <= now()) return -1;
-    for (const [id, item] of entries) if (item.expiry <= now()) entries.delete(id);
-    if (!entries.has(key) && entries.size >= 100) throw unavailable();
-    entries.set(key, { value: next, expiry: retainUntil });
-    return 1;
-  } };
-}
-
-function createChallenges(store, now = Date.now) {
-  async function update(email, change) {
+function createChallenges(now = () => Date.now()) {
+  async function update(email, starting, change) {
     if (typeof email !== 'string' || email.length > 254 || !email.trim()) throw invalid();
-    const key = 'saturn:signup:v1:' + digest('email', email.trim().toLowerCase());
+    const _id = digest('email', email.trim().toLowerCase());
     try {
       for (let i = 0; i < 6; i++) {
-        const raw = await store.get(key);
-        const state = raw ? JSON.parse(raw) : {};
+        // A new signup must observe prior sends even after the proof expires.
+        const current = await SignupChallenge.findOne({ _id, ...(!starting && live(now())) }).lean();
+        if (!current && !starting) throw invalid();
+        const state = current || {};
         const result = change(state, now());
-        // A last-second resend must not reset the email limit at challenge expiry.
-        // The script still rejects the proof at its original absolute deadline.
-        const retainUntil = state.sends.at(-1) + lifetime;
-        const saved = await store.swap(key, raw, JSON.stringify(state), state.expires, retainUntil);
-        if (saved === -1) throw invalid();
-        if (saved === 1) {
-          if (result instanceof ChallengeError) throw result;
-          return result;
+        const { sends, next } = state;
+        const record = {
+          ...(state.sealed ? state : { sends, next }),
+          _id, revision: crypto.randomUUID(), purgeAt: new Date(sends.at(-1) + lifetime),
+        };
+        if (!current) {
+          try {
+            await SignupChallenge.create([record], { writeConcern });
+          } catch (error) {
+            // A simultaneous first send won the unique _id. Recheck its limits.
+            if (error.code === 11000) continue;
+            throw error;
+          }
+        } else {
+          // A fresh revision on every write prevents stale decisions, even
+          // when TTL deletes a row and another request recreates it.
+          const saved = await SignupChallenge.replaceOne({
+            _id, revision: current.revision, ...(!starting && live(now())),
+          }, record, { writeConcern });
+          if (!saved.matchedCount) continue;
         }
+        if (result instanceof ChallengeError) throw result;
+        return result;
       }
     } catch (error) {
       if (error instanceof ChallengeError) throw error;
@@ -80,13 +65,13 @@ function createChallenges(store, now = Date.now) {
     if (typeof id !== 'string' || id !== s.id || !s.sealed || s.expires <= time) throw invalid();
   }
   function issue(email, { sealed, challenge }) {
-    return update(email, (s, time) => {
+    return update(email, !!sealed, (s, time) => {
       if (!sealed) active(s, challenge, time);
       if (s.next > time) throw new ChallengeError(429, 'Wait 60 seconds between codes.');
       const sends = (s.sends || []).filter(t => t > time - lifetime);
       if (sends.length >= 6) throw new ChallengeError(429, 'Too many codes. Try again in 15 minutes.');
       if (sealed) {
-        Object.assign(s, { id: crypto.randomUUID(), sealed, expires: time + lifetime,
+        Object.assign(s, { id: crypto.randomUUID(), sealed, expires: new Date(time + lifetime),
           attempts: 0, resends: 0, used: [] });
       } else if (++s.resends > 3) {
         throw new ChallengeError(429, 'Resend limit reached. Sign up again.');
@@ -103,7 +88,7 @@ function createChallenges(store, now = Date.now) {
     });
   }
   function consume(email, id, code) {
-    return update(email, (s, time) => {
+    return update(email, false, (s, time) => {
       active(s, id, time);
       const expected = Buffer.from(s.used.at(-1), 'hex');
       const valid = typeof code === 'string' && /^\d{6}$/.test(code) &&
@@ -120,4 +105,4 @@ function createChallenges(store, now = Date.now) {
   return { issue, consume };
 }
 
-module.exports = { createChallenges, redisStore, demoStore, ChallengeError, digest };
+module.exports = { createChallenges, ChallengeError, digest };

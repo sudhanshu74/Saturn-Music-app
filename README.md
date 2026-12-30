@@ -6,7 +6,7 @@ Cloudinary audio storage, ImageKit cover storage and protected playback are impl
 
 ## Signup and recovery on this branch
 
-New listeners and artists verify signup with a six-digit email code. Outside the loopback demo, signup requires Redis and Brevo. Previously issued verification links remain valid until their signed deadline. The API creates the account only after verification.
+New listeners and artists verify signup with a six-digit email code. MongoDB stores signup challenges and Brevo delivers the codes. Signup, login and password reset work without Redis. Previously issued verification links remain valid until their signed deadline. The API creates the account only after verification.
 
 Signup codes expire 15 minutes after registration starts. Wait 60 seconds between sends. Each challenge allows three resends and five incorrect attempts in total. Requesting another code replaces the previous one. Password reset uses a separate ten-minute code with a 60-second cooldown and five incorrect attempts per account across active resends. New and replacement passwords must fit within 72 UTF-8 bytes. Existing logins are unchanged.
 
@@ -21,7 +21,7 @@ npm run demo
 
 Open [the local app](http://127.0.0.1:3000). The first launch downloads a MongoDB executable. The demo stores its own local data under `.saturn-demo/`. It uses real iTunes data and requires an internet connection for Apple content. There are no bundled songs. You can still publish and play your own music if Apple is offline.
 
-Only use test credentials in demo mode. Signup and password reset codes appear on screen. The demo entry point uses an in-memory signup store, binds to loopback and refuses to run in production. Production email goes through Brevo.
+Only use test credentials in demo mode. Signup and password reset codes appear on screen. The demo stores challenges in its local MongoDB instance, binds to loopback and refuses to run in production. Production email goes through Brevo.
 
 For separate development servers, use an isolated MongoDB replica set and development-only credentials. Copy `backend/.env.example` to `backend/.env` and configure it for local use. The backend loads `.env` from its working directory. Vite loads `.env.staging` only in staging mode. Run `npm run dev --prefix backend` and `npm run dev --prefix frontend` in separate terminals. Vite proxies requests to the local API on port 5000 unless you set `VITE_API_URL`. The local development site runs on port 5173.
 

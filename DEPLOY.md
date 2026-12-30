@@ -27,7 +27,9 @@ Use the sanitized [backend](backend/.env.example) and [frontend](frontend/.env.e
 
 ## Signup and reset rollout
 
-The production table describes the existing deployment. This branch changes new signups to email codes. Verify the existing `REDIS_URL` supports GET, EVAL, TIME and SET with absolute millisecond expiry, and check server clock agreement and Brevo availability before rollout. Signup returns 503 if Redis is unavailable. Login, legacy links and MongoDB-backed password recovery remain independent of Redis.
+The production table describes the existing deployment. This branch changes new signups to email codes using the existing MongoDB connection and Brevo. Signup, legacy links, login and password reset work during Redis outages. Before rollout, verify Brevo delivery, clock agreement and permission to create the `signup_challenges` collection and its indexes. Verify the unique `_id` index and the single-field TTL index on `purgeAt` with `expireAfterSeconds` set to zero.
+
+Each email digest has one record. The code expires 15 minutes after signup, even if MongoDB has not deleted the record. A successful verification or fifth miss removes the pending registration and code digests. The send history remains until 15 minutes after the last send to enforce the rolling limit across new challenges. MongoDB reclaims records asynchronously. Signup fails closed if the database cannot confirm a challenge operation.
 
 For an approved rollout, publish the compatible frontend first. It accepts the existing link-signup response as well as the new challenge response. Check the signup page after refreshing the client, then roll out the API. Older frontend builds cannot complete a code challenge. Preserve distinct signing keys and the unique email index. Check listener and artist registration, resend, legacy links, reset and session revocation.
 
@@ -43,7 +45,7 @@ For an approved release, retain the previous working frontend and API deployment
 
 ## Optional verification
 
-- Run `node backend/integration/redisSignup.cjs <port>` only against a fresh, empty, disposable Redis on IPv4 loopback. It exercises the shared probe on the local client. Running `checkUpstash.cjs` directly would contact a hosted service and write temporary keys. Keep hosted probes separate from local testing.
+- From the repository root, run `node --test --test-concurrency=1 backend/test/signupOtp.test.js backend/test/signupAvailability.test.js` for isolated signup checks using disposable MongoDB, mocked email and simulated cache outages. No Redis server is needed.
 - With Playwright and Chrome available, `node qa/check-recovery.cjs` exercises signup and recovery against a local `frontend/dist` build with intercepted requests.
 - `node qa/replay-recovery.mjs` compares local and historical request behavior using mocked requests and virtual time. Run it from the repository root with the referenced commits available.
 - `qa/check-jwt-upgrade.cjs` requires a separate legacy checkout and a disposable local database. See the script header for the checkout argument.

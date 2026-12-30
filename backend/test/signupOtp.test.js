@@ -1,12 +1,14 @@
-const { test, before, after } = require('node:test');
+const { test, before, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server-core');
 const request = require('supertest');
-Object.assign(process.env, { NODE_ENV: 'test', REDIS_URL: '', JWT_SECRET: randomUUID(),
+delete process.env.REDIS_URL;
+Object.assign(process.env, { NODE_ENV: 'test', JWT_SECRET: randomUUID(),
   REFRESH_TOKEN_SECRET: randomUUID(), BACKEND_URL: 'http://localhost:5000', FRONTEND_URL: 'http://localhost:5173' });
-const { createChallenges, demoStore, redisStore } = require('../services/signupOtp');
+const SignupChallenge = require('../models/SignupChallenge');
+const { createChallenges, digest } = require('../services/signupOtp');
 const app = require('../app');
 const mail = require('../services/emailService');
 const User = require('../models/User');
@@ -21,25 +23,110 @@ const start = { sealed: 'encrypted fixture' };
 before(async () => {
   db = await MongoMemoryServer.create();
   await mongoose.connect(db.getUri());
-  await User.init();
+  await Promise.all([User.init(), SignupChallenge.init()]);
   mail.sendEmail = async (_, subject, message, html) => {
     code = message.match(/\b\d{6}\b/)[0];
     assert.ok(html.includes(code) && html.includes('15 minutes') && !html.includes('href='));
   };
 });
+beforeEach(async () => { await SignupChallenge.deleteMany({}); });
 after(async () => { await mongoose.disconnect(); await db.stop(); });
 
 function fixture() {
   let time = Date.now();
   const now = () => time;
-  return { ...createChallenges(demoStore(now), now), advance: ms => { time += ms; } };
+  return { ...createChallenges(now), advance: ms => { time += ms; } };
 }
 
-test('signup fails closed when Redis is missing or a command fails', async () => {
-  await post('', data()).expect(503);
-  const offline = createChallenges(redisStore({ isReady: true, withAbortSignal() { throw Error(); } }));
-  await assert.rejects(offline.consume(email, randomUUID(), '000000'), { status: 503 });
+test('signup, resend, verification and login work with no REDIS_URL', async t => {
+  assert.equal(process.env.REDIS_URL, undefined);
+  assert.equal(require('../config/redis'), null);
+  const details = data();
+  const first = await register(details);
+  const future = Date.now() + 61000;
+  t.mock.method(Date, 'now', () => future);
+  await post('/resend', first).expect(200);
+  assert.ok(code !== first.otp);
+  await post('/verify', first).expect(400);
+  await post('/verify', { ...first, otp: code }).expect(201);
+  await request(app).post('/api/auth/login').send(details).expect(200);
 });
+
+test('unique email digest serializes concurrent first sends and replacements across instances', async () => {
+  let time = Date.now();
+  const clients = Array.from({ length: 8 }, () => createChallenges(() => time));
+  const race = () => Promise.allSettled(clients.map((c, i) =>
+    c.issue(i % 2 ? email.toUpperCase() : email, start)));
+  for (let i = 1; i <= 6; i++) {
+    const results = await race();
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    assert.ok(results.every(r => r.status === 'fulfilled' || r.reason.status === 429));
+    assert.equal(await SignupChallenge.countDocuments(), 1);
+    assert.equal((await SignupChallenge.findById(digest('email', email))).sends.length, i);
+    time += 60000;
+  }
+  assert.ok((await race()).every(r => r.status === 'rejected' && r.reason.status === 429));
+});
+
+test('concurrent misses keep all five attempts and remove the proof at the limit', async () => {
+  const { challenge, code } = await createChallenges().issue(email, start);
+  await Promise.all(Array.from({ length: 4 }, () =>
+    assert.rejects(createChallenges().consume(email, challenge, '000000'), invalid)));
+  assert.equal((await SignupChallenge.findOne()).attempts, 4);
+  await assert.rejects(createChallenges().consume(email, challenge, '000000'), invalid);
+  await assert.rejects(createChallenges().consume(email, challenge, code), invalid);
+  const spent = await SignupChallenge.findOne().lean();
+  assert.ok(!spent.sealed && !spent.used && !spent.id);
+  assert.equal(spent.sends.length, 1);
+});
+
+test('TTL covers the last send while explicit expiration blocks a proof still in MongoDB', async () => {
+  const indexes = await SignupChallenge.collection.indexes();
+  assert.ok(indexes.some(i => i.key._id === 1));
+  assert.ok(indexes.some(i => i.key.purgeAt === 1 && i.expireAfterSeconds === 0));
+  const c = fixture();
+  const { challenge } = await c.issue(email, start);
+  c.advance(899000);
+  const { code } = await c.issue(email, { challenge });
+  const row = await SignupChallenge.findOne().lean();
+  assert.equal(row.expires.getTime(), row.sends[0] + 900000);
+  assert.equal(row.purgeAt.getTime(), row.sends[1] + 900000);
+  c.advance(1000);
+  await assert.rejects(c.consume(email, challenge, code), invalid);
+  await assert.rejects(c.issue(email, { challenge }), invalid);
+  assert.equal(await SignupChallenge.countDocuments(), 1);
+});
+
+test('database deadline fences a consume delayed between its read and write', async t => {
+  const c = createChallenges();
+  const { challenge, code } = await c.issue(email, start);
+  const replace = SignupChallenge.replaceOne.bind(SignupChallenge);
+  t.mock.method(SignupChallenge, 'replaceOne', async (filter, ...args) => {
+    await SignupChallenge.updateOne({ _id: filter._id }, { expires: new Date(Date.now() - 1000) });
+    return replace(filter, ...args);
+  });
+  await assert.rejects(c.consume(email, challenge, code), invalid);
+  assert.equal((await SignupChallenge.findOne()).id, challenge);
+});
+
+test('MongoDB read or write failure cannot issue a code or verify an account', async t => {
+  const details = data();
+  const fail = () => { throw Error('unavailable'); };
+  const create = t.mock.method(SignupChallenge, 'create', fail);
+  const delivery = t.mock.method(mail, 'sendEmail', () => assert.fail());
+  await post('', details).expect(503);
+  assert.equal(delivery.mock.callCount(), 0);
+  create.mock.restore();
+  delivery.mock.restore();
+  const input = await register(details);
+  const find = t.mock.method(SignupChallenge, 'findOne', fail);
+  await post('/verify', input).expect(503);
+  find.mock.restore();
+  t.mock.method(SignupChallenge, 'replaceOne', fail);
+  await post('/verify', input).expect(503);
+  assert.equal(await User.exists({ email: details.email }), null);
+});
+
 test('60 second cooldown, three resends, replacement and original deadline', async () => {
   const c = fixture();
   const first = await c.issue(email, start);
@@ -85,14 +172,12 @@ test('resend and verification races each admit one winner and reject replay', as
   await assert.rejects(c.consume(email, challenge, next.code), invalid);
 });
 test('failed email delivery creates no user', async t => {
-  app.locals.signupChallenges = fixture();
   t.mock.method(mail, 'sendEmail', async () => { throw Error(); });
   const details = data();
   await post('', details).expect(502);
   assert.equal(await User.exists({ email: details.email }), null);
 });
 async function register(details) {
-  app.locals.signupChallenges = fixture();
   const { body } = await post('', details).expect(200).expect('Cache-Control', 'no-store');
   assert.deepEqual(Object.keys(body).sort(), ['challenge', 'message']);
   return { challenge: body.challenge, otp: code, email: details.email };
@@ -120,7 +205,6 @@ test('database failure burns the code and requires fresh signup', async t => {
   assert.equal(await User.exists({ email: details.email }), null);
 });
 test('demo codes work only with explicit demo mode and never send mail', async t => {
-  app.locals.signupChallenges = fixture();
   app.locals.demo = true;
   t.after(() => { app.locals.demo = false; });
   const mock = t.mock.method(mail, 'sendEmail', () => assert.fail());
@@ -163,8 +247,8 @@ test('a concurrent resend and correct proof cannot both win', async () => {
   await assert.rejects(c.consume(email, challenge, code), invalid);
 });
 
-test('unavailable verification cannot spend the login attempt allowance', async () => {
-  delete app.locals.signupChallenges;
+test('unavailable verification cannot spend the login attempt allowance', async t => {
+  t.mock.method(SignupChallenge, 'findOne', () => { throw Error('offline'); });
   const details = data();
   for (let i = 0; i < 10; i++) {
     await post('/verify', details).set('X-Forwarded-For', '192.0.2.99').expect(503);
@@ -175,23 +259,17 @@ test('unavailable verification cannot spend the login attempt allowance', async 
 
 test('signup enforces 72 UTF-8 bytes, seals the bcrypt hash and consumes a single registration', async () => {
   const details = { ...data(), password: 'A1!' + 'a'.repeat(67) + 'é' };
-  const store = demoStore();
-  let state;
-  app.locals.signupChallenges = createChallenges({
-    get: store.get,
-    swap(key, old, next, ...args) {
-      state = JSON.parse(next);
-      return store.swap(key, old, next, ...args);
-    },
-  });
+  const record = () => SignupChallenge.findById(digest('email', details.email)).lean();
   const signup = body => post('', body).set('X-Forwarded-For', '192.0.2.79');
   await signup({ ...details, password: details.password + 'x' }).expect(400);
-  assert.equal(state, undefined);
+  assert.equal(await record(), null);
   const { body: { challenge } } = await signup(details).expect(200);
   assert.equal(await User.exists({ email: details.email }), null);
+  const state = await record();
   assert.equal(state.used.length, 1);
-  assert.ok(state.used[0] === require('../services/signupOtp').digest('signup', details.email, challenge, code));
-  assert.ok(!Object.values(state).includes(code) && !JSON.stringify(state).includes(details.email));
+  assert.ok(state.used[0] === digest('signup', details.email, challenge, code));
+  const raw = JSON.stringify(state);
+  assert.ok(!raw.includes('"' + code + '"') && !raw.includes(details.email) && !raw.includes(details.password));
   const crypto = require('node:crypto');
   const key = crypto.hkdfSync('sha256', process.env.JWT_SECRET, '', 'saturn/signup/v1', 32);
   const bytes = Buffer.from(state.sealed, 'base64url');
@@ -204,7 +282,9 @@ test('signup enforces 72 UTF-8 bytes, seals the bcrypt hash and consumes a singl
   const results = await Promise.all([verify(), verify()]);
   assert.deepEqual(results.map(r => r.status).sort(), [201, 400]);
   assert.equal(await User.countDocuments({ email: details.email, isVerified: true }), 1);
-  assert.ok(!state.sealed && !state.used && !state.id);
+  const spent = await record();
+  assert.ok(!spent.sealed && !spent.used && !spent.id && !spent.expires);
+  assert.equal(spent.sends.length, 1);
   await verify().expect(400);
 });
 

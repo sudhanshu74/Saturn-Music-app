@@ -19,8 +19,6 @@ const User = require('../models/User');
 const Snapshot = require('../models/DailyMix');
 const { createDailyMix, windowStart } = require('../services/dailyMix');
 let db, listener, artist, other;
-const { createChallenges, demoStore } = require('../services/signupOtp');
-app.locals.signupChallenges = createChallenges(demoStore());
 let latestEmail;
 mail.sendEmail = async (_, subject, body) => { latestEmail = body; };
 music.searchSongs = async () => [];
