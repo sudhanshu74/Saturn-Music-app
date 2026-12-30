@@ -2,14 +2,14 @@ import { useContext, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff, Headphones, Mic2, ArrowLeft, LoaderCircle } from 'lucide-react';
 import { AuthContext } from '../context/AuthContext';
-import { api, apiBase } from '../utils/api';
+import { api } from '../utils/api';
 import { useAudio } from '../context/AudioContext';
 import { Logo } from '../components/Common';
 
 const titles = { login: 'Welcome back', signup: 'Join Saturn', forgot: 'Reset password', reset: 'Set a new password',
-  verified: 'Account verified!', invalid: 'Verification link unavailable', done: 'Password reset successful' };
-const labels = { login: 'Log in', signup: 'Sign up', forgot: 'Send code', reset: 'Reset password' };
-const routes = { login: 'login', signup: 'signup', forgot: 'forgot-password', reset: 'reset-password' };
+  confirm: 'Verify your email', verified: 'Account verified!', invalid: 'Verification link unavailable', done: 'Password reset successful' };
+const labels = { confirm: 'Verify account', login: 'Log in', signup: 'Sign up', forgot: 'Send code', reset: 'Reset password' };
+const routes = { confirm: 'signup/verify', login: 'login', signup: 'signup', forgot: 'forgot-password', reset: 'reset-password' };
 
 function CodeInput() {
   const [digits, setDigits] = useState(Array(6).fill(''));
@@ -60,7 +60,9 @@ export default function Auth() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [verify, setVerify] = useState('');
+  const [challenge, setChallenge] = useState('');
+  const confirming = mode === 'confirm';
+  const enteringCode = confirming || mode === 'reset';
 
   const [sentTo, setSentTo] = useState('');
   const [retryAt, setRetryAt] = useState(0);
@@ -80,7 +82,13 @@ export default function Auth() {
     if (params.has('verified')) setParams(next === 'signup' ? { mode: next } : {}, { replace: true });
     setError('');
     setSuccess(message);
-    setVerify('');
+    if (next !== 'confirm') {
+      setChallenge('');
+      if (confirming) {
+        setRetryAt(0);
+        setSeconds(0);
+      }
+    }
     setShow(false);
     setMode(next);
   }
@@ -89,11 +97,13 @@ export default function Auth() {
     setBusy(true);
     setError('');
     try {
-      const data = await api('/auth/forgot-password', { auth: false, method: 'POST', body: { email: email.trim() } });
+      const data = await api(confirming ? '/auth/signup/resend' : '/auth/forgot-password', {
+        auth: false, method: 'POST', body: { email: email.trim(), ...(confirming && { challenge }) },
+      });
       setSentTo(email.trim());
       setRetryAt(Date.now() + 60000);
       setSeconds(60);
-      change('reset', data.message);
+      change(confirming ? 'confirm' : 'reset', data.message);
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
@@ -103,16 +113,21 @@ export default function Auth() {
     const values = Object.fromEntries(new FormData(e.currentTarget));
     const body = { ...values, email: email.trim() };
     if (mode === 'signup') body.role = role;
+    if (confirming) body.challenge = challenge;
     setError('');
     setSuccess('');
     setBusy(true);
     try {
       const data = await api('/auth/' + routes[mode], { auth: false, method: 'POST', body });
       if (mode === 'login') login(data);
-      else {
-        change(mode === 'reset' ? 'done' : 'login', data.message);
-        if (data.verifyPath) setVerify(data.verifyPath);
-      }
+      else if (mode === 'signup' && data.challenge) {
+        setChallenge(data.challenge);
+        setSentTo(email.trim());
+        setRetryAt(Date.now() + 60000);
+        setSeconds(60);
+        change('confirm', data.message);
+      } else if (confirming) change('verified');
+      else change(mode === 'reset' ? 'done' : 'login', data.message);
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
@@ -134,8 +149,7 @@ export default function Auth() {
         </> : <>
         {mode === 'forgot' && <p>Enter your account email to request a six-digit code.</p>}
         {success && <p className="success" role="status">{success}</p>}
-        {verify && <a className="primary wide" href={apiBase + verify}>Verify demo account</a>}
-        {mode === 'reset' && <p>Enter the code for <strong style={{ overflowWrap: 'anywhere' }}>{email}</strong> within 10 minutes.</p>}
+        {enteringCode && <p>Enter the code for <strong style={{ overflowWrap: 'anywhere' }}>{email}</strong> within {confirming ? '15 minutes of signup' : '10 minutes'}.</p>}
         {error && <p role="alert" className="error">{error}</p>}
         <form key={mode} onSubmit={submit}>
           <fieldset disabled={busy}>
@@ -148,17 +162,17 @@ export default function Auth() {
               <label>{role === 'artist' ? 'Public artist name' : 'Username'}
                 <input name="username" required maxLength={64} autoComplete="nickname" /></label>
             </>}
-            {mode !== 'reset' && <label>Email address<input type="email" name="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} /></label>}
-            {mode === 'reset' && <>
+            {!enteringCode && <label>Email address<input type="email" name="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} /></label>}
+            {enteringCode && <>
               <CodeInput key={retryAt} />
               <div className="reset-links">
-                <button type="button" className="text-link" onClick={() => change('forgot')}>Change email</button>
+                <button type="button" className="text-link" onClick={() => change(confirming ? 'signup' : 'forgot')}>Change email</button>
                 <button type="button" className="text-link" disabled={seconds > 0} onClick={sendCode}>
                   {seconds ? `Resend code in ${seconds}s` : 'Resend code'}
                 </button>
               </div>
             </>}
-            {mode !== 'forgot' && <div>
+            {!confirming && mode !== 'forgot' && <div>
               <label htmlFor="password">{mode === 'reset' ? 'New password' : 'Password'}</label>
               <div className="password">
                 <input id="password" name={mode === 'reset' ? 'newPassword' : 'password'} type={show ? 'text' : 'password'} required

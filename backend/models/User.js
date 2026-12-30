@@ -22,7 +22,9 @@ const userSchema = new mongoose.Schema({
 
   // FORGOT PASSWORD FIELDS
   resetPasswordOtp: { type: String },
-  resetPasswordExpires: { type: Date }
+  resetPasswordExpires: { type: Date },
+  resetPasswordNextSend: Date,
+  resetPasswordAttempts: Number
   
 }, { timestamps: true });
 

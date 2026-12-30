@@ -26,6 +26,8 @@ async function startDemo({ host = '127.0.0.1', port = 3000, configure } = {}) {
   await mongoose.connect(mongo.getUri('saturn_demo'));
   const app = require('./app');
   app.locals.demo = true;
+  const { createChallenges, demoStore } = require('./services/signupOtp');
+  app.locals.signupChallenges = createChallenges(demoStore());
   const dist = path.resolve(__dirname, '../frontend/dist');
   configure?.(app);
   app.use(express.static(dist));

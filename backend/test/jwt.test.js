@@ -19,6 +19,7 @@ process.env.EXTRA_FRONTEND_ORIGINS = '';
 const app = require('../app');
 const User = require('../models/User');
 const mail = require('../services/emailService');
+const { digest } = require('../services/signupOtp');
 const password = randomUUID() + 'A1!';
 let database, hash, user, testId = 0;
 const accessSeconds = 15 * 60;
@@ -166,14 +167,26 @@ test('the sixth login retires the oldest of five refresh sessions', async t => {
   for (const session of sessions.slice(1)) await refresh(session.cookie).expect(200);
 });
 
+test('unexpired legacy reset code works once during rollout', async () => {
+  const otp = String(require('node:crypto').randomInt(100000, 1000000));
+  await User.updateOne({ _id: user.id }, { resetPasswordOtp: otp, resetPasswordExpires: Date.now() + 60000 });
+  const body = { email: user.email, otp, newPassword: randomUUID() + 'Z7#' };
+  await post('reset-password').send(body).expect(200);
+  await post('reset-password').send(body).expect(400);
+});
+
 test('password reset revokes all refresh sessions and replaces the old password', async t => {
   const at = clock(t);
   const first = await login();
   at(1);
   const second = await login();
   const newPassword = randomUUID() + 'Z7#';
+  let otp;
+  t.mock.method(mail, 'sendEmail', async (_, subject, text) => { otp = text.match(/\b\d{6}\b/)[0]; });
   await post('forgot-password').send({ email: user.email }).expect(200);
-  const otp = (await User.findById(user.id)).resetPasswordOtp;
+  const stored = await User.findById(user.id);
+  assert.ok(otp && stored.resetPasswordOtp === digest('reset', user.email, otp));
+  assert.equal(stored.resetPasswordExpires.getTime() - Date.now(), 600000);
   await post('reset-password').send({ email: user.email, otp, newPassword }).expect(200);
   assert.equal((await User.findById(user.id)).refreshTokens.length, 0);
   await refresh(first.cookie).expect(403);
@@ -182,6 +195,101 @@ test('password reset revokes all refresh sessions and replaces the old password'
   await login(newPassword);
   await playlists(first.access).expect(401);
   await playlists(second.access).expect(401);
+});
+
+function recovery(t) {
+  const at = clock(t);
+  const codes = [];
+  t.mock.method(mail, 'sendEmail', async (_, subject, text) => { codes.push(text.match(/\b\d{6}\b/)[0]); });
+  const send = () => post('forgot-password').send({ email: user.email }).expect('Cache-Control', 'no-store').expect(200);
+  const verify = (otp, newPassword = randomUUID() + 'Z7#') =>
+    post('reset-password').send({ email: user.email, otp, newPassword });
+  return { at, codes, send, verify };
+}
+
+test('parallel reset sends share one cooldown and resending preserves failed attempts', async t => {
+  const { at, send, codes, verify } = recovery(t);
+  let value = 100000;
+  t.mock.method(require('node:crypto'), 'randomInt', () => ++value);
+  const responses = await Promise.all(Array.from({ length: 4 }, send));
+  assert.equal(codes.length, 1);
+  for (const response of responses) assert.deepEqual(response.body, responses[0].body);
+  for (let i = 0; i < 3; i++) await verify('000000').expect(400);
+  at(59);
+  await send();
+  assert.equal(codes.length, 1);
+  at(60);
+  await Promise.all([send(), send()]);
+  assert.equal(codes.length, 2);
+  await verify(codes[0]).expect(400);
+  assert.equal((await User.findById(user.id)).resetPasswordAttempts, 4);
+  await verify('000000').expect(400);
+  await verify(codes[1]).expect(400);
+  at(120);
+  await send();
+  assert.equal(codes.length, 2);
+  at(660);
+  await send();
+  assert.equal(codes.length, 3);
+  await verify(codes[2]).expect(200);
+});
+
+test('concurrent incorrect proofs from different addresses stop at five without revoking sessions', async t => {
+  const { send, codes, verify } = recovery(t);
+  const session = await login();
+  await send();
+  await Promise.all(Array.from({ length: 7 }, (_, i) =>
+    verify('000000').set('X-Forwarded-For', '198.51.100.' + (i + 1)).expect(400)));
+  assert.equal((await User.findById(user.id)).resetPasswordAttempts, 5);
+  await verify(codes[0]).expect(400);
+  await playlists(session.access).expect(200);
+  await login();
+});
+
+test('concurrent valid reset proofs change the password exactly once', async t => {
+  const { send, codes, verify } = recovery(t);
+  await send();
+  const passwords = [randomUUID() + 'Z7#', randomUUID() + 'K2!'];
+  const results = await Promise.all(passwords.map(p => verify(codes[0], p)));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 400]);
+  await login(passwords[results.findIndex(r => r.status === 200)]);
+  await verify(codes[0]).expect(400);
+  const updated = await User.findById(user.id);
+  assert.ok(!updated.resetPasswordOtp && !updated.resetPasswordExpires && updated.resetPasswordAttempts === undefined);
+});
+
+test('expired digest and expired legacy reset codes cannot be used', async t => {
+  const { at, send, codes, verify } = recovery(t);
+  await send();
+  at(600);
+  await verify(codes[0]).expect(400);
+  await User.updateOne({ _id: user.id }, { resetPasswordOtp: codes[0] });
+  await verify(codes[0]).expect(400);
+  await login();
+});
+
+test('forgot-password gives the same response for absent accounts, failed delivery and cooldown', async t => {
+  const fail = t.mock.method(mail, 'sendEmail', async () => { throw Error('fixture'); });
+  t.mock.method(console, 'warn', () => {});
+  const forgot = email => post('forgot-password').send({ email }).expect(200);
+  const absent = await forgot(randomUUID() + '@example.invalid');
+  const failed = await forgot(user.email);
+  const limited = await forgot(user.email);
+  assert.deepEqual(failed.body, absent.body);
+  assert.deepEqual(limited.body, absent.body);
+  assert.equal(fail.mock.callCount(), 1);
+});
+
+test('reset enforces 72 UTF-8 bytes but existing longer passwords still log in', async t => {
+  const { send, codes, verify } = recovery(t);
+  const boundary = 'A1!' + 'a'.repeat(67) + 'é';
+  const longer = boundary + 'x';
+  await User.updateOne({ _id: user.id }, { password: await bcrypt.hash(longer, 4) });
+  await login(longer);
+  await send();
+  await verify(codes[0], longer).expect(400);
+  await verify(codes[0], boundary).expect(200);
+  await login(boundary);
 });
 
 test('refresh rotation is single use, retains the deadline and logout revokes active access', async t => {

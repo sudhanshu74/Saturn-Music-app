@@ -25,16 +25,26 @@ Use the sanitized [backend](backend/.env.example) and [frontend](frontend/.env.e
 - Use the private Upstash TLS connection URL for `REDIS_URL`. Discovery can fall back to local caching and provider requests during outages. Protected playback requires working Redis authorization and fails closed. Before enabling that feature, verify TLS, authentication, Lua support and command headroom in an approved isolated environment.
 - Atlas must support transactions and majority writes. Verify Mongoose index creation permissions and actual indexes before traffic. Check unique users.email, songs.owner, songs.createdAt descending plus _id descending, playlists unique (user,isLikes) partial on isLikes=true and dailymixes.expiresAt TTL 0. Retain GridFS media.files and media.chunks indexes. Artist journal, daily snapshots and media_capacity/media_delivery use unique _id. Collections initialize on demand. No backfill, index drops, GridFS migration or ledger resets.
 
+## Signup and reset rollout
+
+The production table describes the existing deployment. This branch changes new signups to email codes. Verify the existing `REDIS_URL` supports GET, EVAL, TIME and SET with absolute millisecond expiry, and check server clock agreement and Brevo availability before rollout. Signup returns 503 if Redis is unavailable. Login, legacy links and MongoDB-backed password recovery remain independent of Redis.
+
+For an approved rollout, publish the compatible frontend first. It accepts the existing link-signup response as well as the new challenge response. Check the signup page after refreshing the client, then roll out the API. Older frontend builds cannot complete a code challenge. Preserve distinct signing keys and the unique email index. Check listener and artist registration, resend, legacy links, reset and session revocation.
+
+The new API accepts previously issued plaintext reset codes only until their original expiry. For rollback, restore the link-based API before the older frontend. Pending signup challenges must be restarted and users with a digest-backed reset may need a fresh code. No change to the stored passwords of existing accounts is required.
+
 ## Release checks
 
 For an approved release, retain the previous working frontend and API deployment identifiers, configuration revisions and a recoverable backup privately. Run the [local regression checks](README.md#local-regression-checks) first.
 
 1. Resolve [Apple promotional terms](https://performance-partners.apple.com/search-api). Artwork and previews must promote the corresponding store item with a nearby approved direct purchase badge and preview credit “provided courtesy of iTunes”. Stream previews only. No saving, downloading, caching audio, video synchronization, independent entertainment or unrelated promotion. Current unbranded cards, mixes and continuous playback need a compliant approved design or separate rights before release. Preserve saved references. Verify artist rights separately.
 2. Verify current free allowances for Hostless compute and transfer, Vercel builds and transfer, Atlas storage including indexes, Upstash commands and traffic, and Brevo sends. Allow for retries, reporting delays and non-media use. Check provider terms and exclude paid upgrades or billable overages.
-3. After approval deploy the compatible API first with switches off. Check health 200, exact credentialed CORS, unauthorized playlists and daily-mix 401, existing account, playlist, likes, recommendations, search, GridFS seeking and unrelated-origin denial. Verify loading and Retry feedback without resubmitting writes. Then promote the matching web build. Reload /studio, check signup, real mail verification, password reset, refresh after 15 minutes, two-tab logout, queue, seek, repeat, shuffle, play history and stable Daily Mix. Use approved accounts only.
+3. For signup, follow the frontend-first sequence above. For an ordinary API-first release, keep cloud switches off. Check health 200, exact credentialed CORS, unauthorized playlists and daily-mix 401, existing account, playlist, likes, recommendations, search, GridFS seeking and unrelated-origin denial. Verify loading and Retry feedback without resubmitting writes. Promote the matching web build if still pending. Reload /studio, check signup, real mail verification, password reset, refresh after 15 minutes, two-tab logout, queue, seek, repeat, shuffle, play history and stable Daily Mix. Use approved accounts only.
 
 ## Optional verification
 
+- Run `node backend/integration/redisSignup.cjs <port>` only against a fresh, empty, disposable Redis on IPv4 loopback. It exercises the shared probe on the local client. Running `checkUpstash.cjs` directly would contact a hosted service and write temporary keys. Keep hosted probes separate from local testing.
+- With Playwright and Chrome available, `node qa/check-recovery.cjs` exercises signup and recovery against a local `frontend/dist` build with intercepted requests.
 - `node qa/replay-recovery.mjs` compares local and historical request behavior using mocked requests and virtual time. Run it from the repository root with the referenced commits available.
 - `qa/check-jwt-upgrade.cjs` requires a separate legacy checkout and a disposable local database. See the script header for the checkout argument.
 - The opt-in backend browser test requires `SATURN_BROWSER_TEST=1`, externally available Playwright, Chrome and Firefox, plus the frontend dependencies. See `backend/integration/browserPlayback.cjs` and the setup notes in `PROGRESS.md`.

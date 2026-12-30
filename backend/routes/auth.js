@@ -8,18 +8,26 @@ const emailService = require('../services/emailService');
 const { verifyToken } = require('../middleware/authMiddleware');
 const router = express.Router();
 const sessions = require('../services/sessions');
+const { createChallenges, redisStore, ChallengeError, digest } = require('../services/signupOtp');
+const signup = createChallenges(redisStore(require('../config/redis')));
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, max: 10, skipSuccessfulRequests: true,
   message: { message: 'Too many attempts. Please try again in 15 minutes.' },
   standardHeaders: true, legacyHeaders: false,
 });
+// Failed signup proofs must not consume the login/password reset allowance.
+const verifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 10, skipSuccessfulRequests: true,
+  message: { message: 'Too many attempts. Please try again in 15 minutes.' },
+});
 const sendLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, max: 10,
   message: { message: 'Too many requests. Please try again in 15 minutes.' },
 });
-const passwordError = 'Use at least 8 characters, including an uppercase letter, a number and a special character.';
-const validPassword = value => typeof value === 'string' && /^(?=.*[A-Z])(?=.*\d)(?=.*[^\w\s]|.*_).{8,}$/.test(value);
+const passwordError = 'Use at least 8 characters and at most 72 bytes, including an uppercase letter, a number and a special character.';
+const validPassword = value => typeof value === 'string' && !bcrypt.truncates(value) &&
+  /^(?=.*[A-Z])(?=.*\d)(?=.*[^\w\s]|.*_).{8,}$/.test(value);
 const roles = ['user', 'artist'];
 
 // Signed JWT claims are readable in URLs. Seal the signup details (including
@@ -44,7 +52,36 @@ function openSignup(claims) {
   return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
 }
 
-router.post('/signup', sendLimiter, async (req, res) => {
+// Only the server's explicit demo entrypoint may display synthetic codes.
+function challengeRoute(handler) {
+  return async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      await handler(req, res, req.app.locals.signupChallenges || signup);
+    } catch (error) {
+      if (error instanceof ChallengeError) return res.status(error.status).json({ message: error.message });
+      res.status(503).json({ message: 'Verification unavailable. Please try again later.' });
+    }
+  };
+}
+
+async function sendSignupCode(req, res, result) {
+  const { challenge, code, sealed } = result;
+  const { email } = openSignup({ sealed });
+  if (email !== req.body.email) return res.status(400).json({ message: 'Check your email address.' });
+  const message = 'Check your email for your six-digit verification code.';
+  if (req.app.locals.demo) return res.json({ challenge, message: 'Local demo code: ' + code });
+  try {
+    await emailService.sendEmail(email, 'Verify your Saturn account',
+      'Your Saturn verification code is ' + code + '. It expires 15 minutes after signup. Never share this code.',
+      emailService.resetEmail(code, true));
+    res.json({ challenge, message });
+  } catch {
+    res.status(502).json({ message: 'Could not send your code. Wait 60 seconds and try again.' });
+  }
+}
+
+router.post('/signup', sendLimiter, challengeRoute(async (req, res, challenges) => {
   const { username, email, password, role = 'user' } = req.body;
   if (!roles.includes(role)) return res.status(400).json({ message: 'Choose Listener or Artist.' });
   if (typeof username !== 'string' || !username.trim() || username.trim().length > 64 ||
@@ -54,22 +91,31 @@ router.post('/signup', sendLimiter, async (req, res) => {
   if (!validPassword(password)) return res.status(400).json({ message: passwordError });
   if (await User.exists({ email })) return res.status(400).json({ message: 'Email already in use.' });
 
-  const token = jwt.sign({
-    purpose: 'signup',
-    sealed: sealSignup({ username: username.trim(), email, role, password: await bcrypt.hash(password, 10) }),
-  }, process.env.JWT_SECRET, { expiresIn: '15m' });
-  const path = '/api/auth/verify/' + token;
-  if (req.app.locals.demo) {
-    return res.status(201).json({ message: 'Local demo · Use the link below to verify your new account.', verifyPath: path });
-  }
+  const sealed = sealSignup({ username: username.trim(), email, role, password: await bcrypt.hash(password, 10) });
+  await sendSignupCode(req, res, await challenges.issue(email, { sealed }));
+}));
+
+router.post('/signup/resend', sendLimiter, challengeRoute(async (req, res, challenges) => {
+  const { email, challenge } = req.body;
+  await sendSignupCode(req, res, await challenges.issue(email, { challenge }));
+}));
+
+router.post('/signup/verify', verifyLimiter, challengeRoute(async (req, res, challenges) => {
+  const { email, challenge, otp } = req.body;
+  // Consume before any write. Never restore a code on an ambiguous DB result.
+  const sealed = await challenges.consume(email, challenge, otp);
+  const details = openSignup({ sealed });
+  if (details.email !== email || !roles.includes(details.role)) throw new Error();
+  const user = new User({ ...details, isVerified: true });
   try {
-    await emailService.sendEmail(email, 'Welcome to Saturn • Verify your email',
-      `Welcome to Saturn! Verify your ${role === 'artist' ? 'artist' : 'listener'} account within 15 minutes. Open this address or copy it into your browser:\n\n${process.env.BACKEND_URL}${path}`);
-    res.status(201).json({ message: 'Check your email to verify your account before logging in.' });
-  } catch {
-    res.status(502).json({ message: 'Could not send verification email. Please try again later.' });
+    await user.save({ w: 'majority' });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: 'Email already in use.' });
+    const saved = await User.exists({ _id: user._id, email, isVerified: true }).readConcern('majority').catch(() => null);
+    if (!saved) return res.status(503).json({ message: 'Registration could not be confirmed. Try logging in before signing up again.' });
   }
-});
+  res.status(201).json({ message: 'Account verified.' });
+}));
 
 router.get('/verify/:token', async (req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
@@ -112,37 +158,72 @@ router.post('/become-artist', verifyToken, async (req, res) => {
 router.post('/refresh', sessions.refresh);
 router.post('/logout', sessions.logout);
 
+const resetLifetime = 10 * 60_000;
+const resetCooldown = 60_000;
+const remainingAttempts = [
+  { resetPasswordAttempts: { $exists: false } }, // Includes unexpired legacy codes.
+  { resetPasswordAttempts: { $lt: 5 } },
+];
+
 router.post('/forgot-password', sendLimiter, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   const { email } = req.body;
   const message = 'If the account exists, check your email for a six-digit code.';
-  const user = typeof email === 'string' && await User.findOne({ email });
-  if (!user) return res.json({ message });
+  if (typeof email !== 'string') return res.json({ message });
+  const now = Date.now();
   const otp = String(crypto.randomInt(100000, 1000000));
-  user.resetPasswordOtp = otp;
-  user.resetPasswordExpires = Date.now() + 10 * 60 * 1000;
-  await user.save();
+  // Claim the send and replace the code together. Resends keep the active
+  // account's failed attempts and cannot extend a lockout.
+  const issued = await User.updateOne({
+    email,
+    $and: [
+      { $or: [{ resetPasswordNextSend: { $exists: false } }, { resetPasswordNextSend: { $lte: now } }] },
+      { $or: [...remainingAttempts, { resetPasswordExpires: { $lte: now } }] },
+    ],
+  }, [{ $set: {
+    resetPasswordOtp: digest('reset', email, otp),
+    resetPasswordExpires: new Date(now + resetLifetime),
+    resetPasswordNextSend: new Date(now + resetCooldown),
+    resetPasswordAttempts: { $cond: [
+      { $gt: ['$resetPasswordExpires', new Date(now)] }, { $ifNull: ['$resetPasswordAttempts', 0] }, 0,
+    ] },
+  } }], { updatePipeline: true });
+  if (!issued.matchedCount) return res.json({ message });
   if (req.app.locals.demo) return res.json({ message: 'Local demo · Your reset code is ' + otp });
+  // Keep provider latency and delivery failures out of the public response.
+  res.json({ message });
   try {
     await emailService.sendEmail(email, 'Saturn • Password reset',
       `Your Saturn password reset code is ${otp}. It expires in 10 minutes.`, emailService.resetEmail(otp));
-    res.json({ message });
   } catch {
-    res.status(502).json({ message: 'Could not send the code. Please try again.' });
+    console.warn('Password reset email delivery failed.');
   }
 });
 
 router.post('/reset-password', authLimiter, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   const { email, otp, newPassword } = req.body;
   if (!validPassword(newPassword)) return res.status(400).json({ message: passwordError });
   if (typeof email !== 'string' || typeof otp !== 'string' || !/^\d{6}$/.test(otp)) {
     return res.status(400).json({ message: 'Enter the six-digit code.' });
   }
-  const result = await User.updateOne(
-    { email, resetPasswordOtp: otp, resetPasswordExpires: { $gt: Date.now() } },
-    { $set: { password: await bcrypt.hash(newPassword, 10), refreshTokens: [], legacyAccessRevoked: true },
-      $unset: { resetPasswordOtp: '', resetPasswordExpires: '' } }
-  );
-  if (!result.matchedCount) return res.status(400).json({ message: 'Invalid or expired code.' });
+  const hash = await bcrypt.hash(newPassword, 10);
+  const valid = { $in: ['$resetPasswordOtp', [digest('reset', email, otp), otp]] };
+  // One atomic decision per proof, including simultaneous misses and resends.
+  // Only a successful reset removes the counter and revokes every session.
+  const result = await User.findOneAndUpdate({
+    email, resetPasswordExpires: { $gt: Date.now() }, $or: remainingAttempts,
+  }, [{ $set: {
+    password: { $cond: [valid, { $literal: hash }, '$password'] },
+    refreshTokens: { $cond: [valid, [], '$refreshTokens'] },
+    legacyAccessRevoked: { $cond: [valid, true, '$legacyAccessRevoked'] },
+    resetPasswordOtp: { $cond: [valid, '$$REMOVE', '$resetPasswordOtp'] },
+    resetPasswordExpires: { $cond: [valid, '$$REMOVE', '$resetPasswordExpires'] },
+    resetPasswordAttempts: { $cond: [valid, '$$REMOVE', { $add: [{ $ifNull: ['$resetPasswordAttempts', 0] }, 1] }] },
+  } }], { updatePipeline: true, returnDocument: 'after', projection: { resetPasswordAttempts: 1 } }).lean();
+  if (!result || result.resetPasswordAttempts !== undefined) {
+    return res.status(400).json({ message: 'Invalid or expired code.' });
+  }
   res.json({ message: 'Password reset. You can log in now.' });
 });
 

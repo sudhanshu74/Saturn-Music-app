@@ -46,6 +46,21 @@ test('Brevo receives plain text with the direct verification URL and no HTML tra
   assert.ok(!('htmlContent' in payload));
 });
 
+test('signup mail sends the same code in both formats with a 12-second delivery deadline', async t => {
+  const mail = require('../services/emailService');
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  const send = t.mock.method(global, 'fetch', async () => Response.json({}));
+  const code = '123456';
+  await mail.sendEmail('test@example.invalid', 'Verify', code, mail.resetEmail(code, true));
+  const options = send.mock.calls[0].arguments[1];
+  assert.equal(timeout.mock.calls[0].arguments[0], 12000);
+  assert.equal(options.signal, timeout.mock.calls[0].result);
+  const body = JSON.parse(options.body);
+  assert.equal(body.textContent, code);
+  assert.ok(body.htmlContent.includes(code) && body.htmlContent.includes('15 minutes of signup'));
+  assert.doesNotMatch(body.htmlContent, /href=|reset your password/i);
+});
+
 test('reset email includes matching plain and HTML codes without links', async t => {
   const mail = require('../services/emailService');
   const otp = '012345';
