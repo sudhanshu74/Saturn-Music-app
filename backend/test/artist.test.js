@@ -123,6 +123,50 @@ test('publish, discover, seek, playlist, owner-only removal and cleanup', async 
   assert.equal(result.body[0].songs.length, 0);
   assert.equal(await mongoose.connection.db.collection('media.chunks').countDocuments(), 0);
 });
+test('external playlist additions preserve chart URLs, search metadata and legacy entries', async () => {
+  const Playlist = require('../models/Playlist');
+  const legacy = mockTrack('12', 'First');
+  delete legacy.preview;
+  const saved = { ...legacy, oldMetadata: 'unchanged' };
+  const list = await Playlist.create({ name: 'Mixed', user: other.id, songs: [saved] });
+  const path = '/api/playlists/' + list.id;
+  const add = song => request(app).post(path + '/add-song').set('Authorization', other.auth).send({ song });
+  const chart = { ...mockTrack('13', 'Artist & Friends'), genre: 'Pop', album: 'Extended',
+    duration: 30, trackUrl: 'https://music.apple.com/us/album/example/1?i=13',
+    audioUrl: 'https://audio.example.test/a%2Fb.m4a?x=' + 'a'.repeat(3000) + '&y=%2B',
+    coverUrl: 'https://image.example.test/600x600bb.jpg?size=%2F&v=1' };
+  const search = mockTrack('14', 'Second');
+  const minimal = { ...legacy, _id: '15' };
+  for (const song of [chart, search, minimal]) await add(song).expect(200);
+  await add(chart).expect(400);
+  const library = await request(app).get('/api/playlists').set('Authorization', other.auth).expect(200);
+  assert.deepEqual(library.body.find(p => p._id === list.id).songs, [saved, chart, search, minimal]);
+  const removed = await request(app).delete(path + '/remove-song/13').set('Authorization', other.auth).expect(200);
+  assert.deepEqual(removed.body.songs, [saved, search, minimal]);
+});
+
+test('invalid external song fields are rejected without changing the playlist', async () => {
+  const list = await request(app).post('/api/playlists').set('Authorization', other.auth)
+    .send({ name: 'Validation' }).expect(201);
+  const path = '/api/playlists/' + list.body._id + '/add-song';
+  const base = mockTrack('22', 'Artist');
+  for (const fields of [
+    { extra: { nested: true } }, { constructor: 'unexpected' }, { owner: other.id },
+    { _id: ' ' }, { title: '' }, { artist: [] }, { audioUrl: 'not a URL' }, { coverUrl: undefined },
+    { album: {} }, { genre: 42 }, { trackUrl: ['link'] }, { preview: 'true' },
+    { duration: -1 }, { duration: '30' }, { duration: 1.5 },
+  ]) {
+    await request(app).post(path).set('Authorization', other.auth).send({ song: { ...base, ...fields } }).expect(400);
+  }
+  for (const [key, max] of Object.entries({ _id: 128, title: 1024, artist: 1024, album: 1024,
+    genre: 256, audioUrl: 8192, coverUrl: 8192, trackUrl: 8192 })) {
+    const value = (key.endsWith('Url') ? 'https://example.test/' : '').padEnd(max + 1, 'x');
+    await request(app).post(path).set('Authorization', other.auth).send({ song: { ...base, [key]: value } }).expect(400);
+  }
+  const stored = await require('../models/Playlist').findById(list.body._id).lean();
+  assert.deepEqual(stored.songs, []);
+});
+
 test('verified listeners can enable artist tools on the same account', async () => {
   const r = await listener.client.post('/api/auth/become-artist').set('Authorization', listener.auth)
     .send({ role: 'admin' }).expect(200);

@@ -34,14 +34,36 @@ router.param('id', (req, res, next, id) => {
   next();
 });
 
+// Validate new external entries only. Original playlists predate preview
+// metadata, and artist releases are always rebuilt from publicFields below.
+const text = (value, max) => typeof value === 'string' && value.length <= max;
+const webUrl = value => text(value, 8192) && /^https?:\/\/[^/\s]/i.test(value) && URL.canParse(value);
+const externalFields = {
+  _id: value => text(value, 128) && value.trim() !== '',
+  title: value => text(value, 1024) && value.trim() !== '',
+  artist: value => text(value, 1024) && value.trim() !== '',
+  audioUrl: webUrl,
+  coverUrl: webUrl,
+  album: value => text(value, 1024),
+  genre: value => text(value, 256),
+  trackUrl: webUrl,
+  preview: value => typeof value === 'boolean',
+  duration: value => Number.isSafeInteger(value) && value >= 0,
+};
+
+function validExternalSong(song) {
+  return ['_id', 'title', 'artist', 'audioUrl', 'coverUrl'].every(key => Object.hasOwn(song, key)) &&
+    Object.keys(song).every(key => Object.hasOwn(externalFields, key) && externalFields[key](song[key]));
+}
+
 router.post('/:id/add-song', async (req, res) => {
-  let { song } = req.body;
+  let song = req.body?.song;
   if (typeof song?._id !== 'string' || !song._id) return res.status(400).json({ message: 'Choose a song.' });
   if (isObjectIdOrHexString(song._id)) {
     const track = await Song.findById(song._id).select(publicFields).lean();
     if (!track) return res.status(404).json({ message: 'This release is no longer available.' });
     song = { ...track, _id: String(track._id) };
-  } else if (!['title', 'artist', 'audioUrl', 'coverUrl'].every(key => typeof song[key] === 'string')) {
+  } else if (!validExternalSong(song)) {
     return res.status(400).json({ message: 'Invalid song.' });
   }
   const playlist = await Playlist.findOneAndUpdate(

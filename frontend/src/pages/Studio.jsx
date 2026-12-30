@@ -8,15 +8,36 @@ import { api } from '../utils/api';
 import { Dialog, Empty } from '../components/Common';
 import { Section, Tracks } from '../components/MainContent';
 
-function StudioIntro() {
+// Read storage at completion too: a cross-tab change can precede React's
+// storage event. The session ID survives access-token renewal, unlike the JWT.
+function studioSession(account) {
+  if (!account) return null;
+  let token;
+  try {
+    token = localStorage.getItem('saturn_token');
+    if (!token || JSON.parse(localStorage.getItem('saturn_user'))?.id !== account) return null;
+  } catch { return null; }
+  try {
+    const payload = token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
+    return account + ':' + (JSON.parse(atob(payload)).sid || '');
+  } catch { return account + ':'; }
+}
+
+function StudioIntro({ current }) {
   const { user, login } = useContext(AuthContext);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function enable() {
+    if (!current()) return;
     setBusy(true);
-    try { login(await api('/auth/become-artist', { method: 'POST' })); }
-    catch (err) { setError(err.message); }
-    finally { setBusy(false); }
+    try {
+      const session = await api('/auth/become-artist', { method: 'POST' });
+      if (current() && session.user.id === user.id) login(session);
+    } catch (err) {
+      if (current()) setError(err.message);
+    } finally {
+      if (current()) setBusy(false);
+    }
   }
   return <section className="studio-intro">
     <div>
@@ -61,7 +82,7 @@ function usePreview(file) {
   return url;
 }
 
-function Upload({ onPublished, close, mp3Only }) {
+function Upload({ onPublished, close, mp3Only, current }) {
   const { user } = useContext(AuthContext);
   const { audio } = useAudio();
   const [sound, setSound] = useState();
@@ -88,6 +109,7 @@ function Upload({ onPublished, close, mp3Only }) {
   }
   async function submit(e) {
     e.preventDefault();
+    if (!current()) return;
     if (!sound || !title.trim()) return setError('Choose audio and enter a track title.');
     const form = new FormData(e.currentTarget);
     form.set('audio', sound);
@@ -95,8 +117,12 @@ function Upload({ onPublished, close, mp3Only }) {
     else form.delete('cover');
     setBusy(true);
     setError('');
-    try { onPublished(await api('/releases', { method: 'POST', body: form })); }
-    catch (err) { setError(err.message); setBusy(false); }
+    try {
+      const song = await api('/releases', { method: 'POST', body: form });
+      if (current()) onPublished(song);
+    } catch (err) {
+      if (current()) { setError(err.message); setBusy(false); }
+    }
   }
   return <Dialog title="Upload track" className="upload-dialog" close={() => !busy && close()}>
     <h2>Upload track</h2>
@@ -126,6 +152,13 @@ function Upload({ onPublished, close, mp3Only }) {
 
 export default function Studio() {
   const { user } = useContext(AuthContext);
+  const session = studioSession(user?.id);
+  const current = () => session !== null && session === studioSession(user.id);
+  // Discard the previous session's pending form, busy and error state.
+  return <StudioSession key={session} user={user} current={current} />;
+}
+
+function StudioSession({ user, current }) {
   const { notify, syncReleases, setModal, unpublish } = useLibrary();
   const [songs, setSongs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -145,7 +178,7 @@ export default function Studio() {
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
     return () => ctrl.abort();
   }, [artist, user?.id]);
-  if (!artist) return <StudioIntro />;
+  if (!artist) return <StudioIntro current={current} />;
 
   function remove(song) {
     setModal({ type: 'remove', song, action: async () => {
@@ -171,6 +204,6 @@ export default function Studio() {
         <Tracks songs={songs} remove={remove} row /> :
         <Empty title="Your first release starts here" icon={Disc3}>Upload a track to share it on Home and in search.</Empty>}
     </Section>
-    {upload && <Upload mp3Only={mp3Only} onPublished={published} close={() => setUpload(false)} />}
+    {upload && <Upload mp3Only={mp3Only} current={current} onPublished={published} close={() => setUpload(false)} />}
   </>;
 }
